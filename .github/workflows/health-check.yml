@@ -1,0 +1,24 @@
+name: Upstream Health Check
+
+on:
+  schedule:
+    # 每天北京时间 08:00 自动拨测一次
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+jobs:
+  health-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run health check
+        env:
+          SITE_URL: ${{ vars.HG_SITE_URL || 'https://huangguoai.io' }}
+          WORKER_URL: ${{ vars.HG_WORKER_URL || '' }}
+          HG_SIG_SECRET: ${{ secrets.HG_SIG_SECRET || '' }}
+        run: node scripts/health-check.mjs

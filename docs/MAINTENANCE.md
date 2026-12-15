@@ -1,0 +1,62 @@
+# 独立维护手册
+
+本文档面向 `junjuntian/huangguo-web` 独立维护分支，汇总配置外置、健康检查拨测与上游社区跟踪方法。
+
+## 1. 配置外置（热切换域名与 Worker）
+
+### 前端配置：`config.js`
+所有前端易变参数已集中到根目录的 `config.js`（`window.HG_CONFIG`）：
+
+- `site`：上游源站地址（当前为 `https://huangguoai.io`）
+- `worker`：播放解析 Worker 地址（部署完自己的 Worker 后替换为你的 `*.workers.dev`）
+- `imgKey` / `imgIv`：封面 AES-CBC 解密密钥与 IV
+- `sigSecret`：可选，与 Worker 环境变量 `HG_SIG_SECRET` 保持一致
+- `dxProtocol` / `dxEndpoints`：加密通道协议名与端点路径
+- `hlsUrls`：`hls.js` 公共 CDN 列表（优先直连公共 CDN，失败时自动回退 Worker `/hls.js`）
+
+### Worker 配置：`wrangler.toml` / Cloudflare 环境变量
+`worker/index.js` 已改为 ES Module 入口，直接读取 `env` 环境变量。平时上游更换域名、密钥或端点时，只需在 Cloudflare Dashboard（Workers -> Settings -> Variables）修改对应变量即可，无需改代码重发：
+
+| 变量名 | 默认值 | 说明 |
+|---|---|---|
+| `SITE_URL` | `https://huangguoai.io` | 上游源站地址 |
+| `IMG_KEY` / `IMG_IV` | `f5d965df75336270` / `97b60394abc2fbe1` | 封面 AES-CBC 解密参数 |
+| `DX_PROTOCOL` | `dx150-edge-v1` | 加密协议名 |
+| `DX_PLAYBACK_ENDPOINT` | `/api/playback/request` | 播放加密通道路径 |
+| `HLS_CDN_URLS` | jsdelivr + unpkg | 逗号分隔的 `hls.js` CDN 列表 |
+| `ALLOWED_ORIGINS` | `*` | CORS 允许的 Origin（可填逗号分隔白名单） |
+| `HG_SIG_SECRET` | 空（不校验） | 可选，通过 `npx wrangler secret put HG_SIG_SECRET` 开启 5 分钟窗口签名校验 |
+
+### 切换到自己的 Worker
+1. 部署自己的 Worker：`npx wrangler deploy`
+2. （可选）设置签名密钥：`npx wrangler secret put HG_SIG_SECRET`
+3. 把 `config.js` 中的 `worker` 改为你自己的 Worker 地址（如果设置了 `HG_SIG_SECRET`，同步更新 `sigSecret`）
+4. 在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 中配置：
+   - Variables：`HG_SITE_URL`（可选，默认 `https://huangguoai.io`）、`HG_WORKER_URL`（你的 Worker 地址）
+   - Secrets：`HG_SIG_SECRET`（如启用了签名校验）
+
+## 2. 接口健康检查拨测
+
+- 本地手动运行（需 Node.js 18+）：
+  ```bash
+  node scripts/health-check.mjs
+  ```
+- 同时拨测自己的 Worker：
+  ```bash
+  WORKER_URL=https://你的worker.workers.dev node scripts/health-check.mjs
+  ```
+- 自动定时任务：`.github/workflows/health-check.yml` 每天北京时间 08:00 自动运行一次，也支持在 GitHub Actions 页面手动触发。失败时会自动分类输出原因（DNS/超时、WAF 拦截、加密协议变更、JSON 字段变更）。
+
+## 3. 上游社区跟踪清单
+
+| 仓库 | 用途 | 最近核对的 HEAD |
+|---|---|---|
+| `DRDRDRRDDRDR/huangguo-web` | 原作者上游 | `c00e83d`（与当前 Fork 基准一致） |
+| `simple0907/xinhuangguo-web` | 社区其他开发者实现参考 | `d398845` |
+
+一键检查上游是否有新提交（使用工作区统一 SSH 别名 `github-codex`）：
+
+```powershell
+git ls-remote git@github-codex:DRDRDRRDDRDR/huangguo-web.git HEAD
+git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
+```

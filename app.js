@@ -1,19 +1,19 @@
 // 黄果解析站 · 共享脚本
 //
-// 架构改为浏览器直连源站，Worker 只做封面解密兜底。
-//
-// 为什么改成直连：源站所有接口和 CDN 都返回 Access-Control-Allow-Origin 星号，
-// 浏览器完全可以自己解析。Cloudflare Workers 免费档的 10 万次每天是按账号算的，
-// 多开 Worker 不会增加额度，只会把同一份额度分着用。
-// 直连后 Worker 只承担封面的 AES 解密，请求量能降一个数量级。
-const SITE = 'https://huangguoai.io';
-// Worker 只做兜底。留一个就够，额度是账号级的。
-const WORKER = 'https://huangguo-parser.13681235735.workers.dev';
-const PAGE_SIZE = 50; // 一页 50 条
+// 架构为浏览器直连源站优先，Worker 仅承担播放解析与封面/流媒体兜底。
+// 所有易变配置统一从 config.js（window.HG_CONFIG）读取，便于热切换上游域名与 Worker。
 
-// 封面解密参数，与 Worker 里一致
-const IMG_KEY = 'f5d965df75336270';
-const IMG_IV = '97b60394abc2fbe1';
+const HG_CFG = (typeof window !== 'undefined' && window.HG_CONFIG) ? window.HG_CONFIG : {};
+const SITE = String(HG_CFG.site || 'https://huangguoai.io').replace(/\/+$/, '');
+const WORKER = String(HG_CFG.worker || 'https://huangguo-parser.13681235735.workers.dev').replace(/\/+$/, '');
+const PAGE_SIZE = Number(HG_CFG.pageSize) || 50;
+
+// 封面解密参数，与 Worker 环境变量 IMG_KEY / IMG_IV 一致
+const IMG_KEY = String(HG_CFG.imgKey || 'f5d965df75336270');
+const IMG_IV = String(HG_CFG.imgIv || '97b60394abc2fbe1');
+
+// 反爬签名密钥，与 Worker 环境变量 HG_SIG_SECRET 一致
+const HG_SIG_SECRET = String(HG_CFG.sigSecret || '');
 
 const UA_HEADERS = { 'Accept': 'application/json, text/plain, */*' };
 
@@ -55,10 +55,6 @@ async function decryptCover(url) {
 }
 
 // ===== 反爬签名 =====
-// Worker 用同一密钥与算法校验，窗口 5 分钟。密钥在前端可见，
-// 目的是挡掉不执行 JS 的脚本爬虫，不是对抗有心的逆向者。
-const HG_SIG_SECRET = 'hg-dx150-2026-11-w7Qm4pLz';
-
 async function hmacHex(msg) {
   const key = await crypto.subtle.importKey(
     'raw', new TextEncoder().encode(HG_SIG_SECRET),
@@ -70,6 +66,7 @@ async function hmacHex(msg) {
 
 // 对 path+query 生成签名，必须与实际请求的 URL 完全一致
 async function signHeaders(pathWithQuery) {
+  if (!HG_SIG_SECRET) return {};
   const win = Math.floor(Date.now() / 1000 / 300);
   const sig = await hmacHex(win + '\n' + pathWithQuery);
   return { 'X-HG-Ts': String(win * 300), 'X-HG-Sig': sig };
@@ -94,9 +91,39 @@ function imgTag(url, alt, cls) {
   return '<img src="' + ph + '"' + attr + klass + ' loading="lazy" alt="' + esc(alt || '') + '">';
 }
 
+// 按需加载 hls.js：优先公共 CDN，全部失败时回退 Worker /hls.js
+let hlsLoadPromise = null;
+function loadHlsLib() {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (window.Hls) return Promise.resolve(true);
+  if (hlsLoadPromise) return hlsLoadPromise;
+  const cdnList = Array.isArray(HG_CFG.hlsUrls) && HG_CFG.hlsUrls.length
+    ? HG_CFG.hlsUrls.slice()
+    : [
+      'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',
+      'https://unpkg.com/hls.js@1.5.17/dist/hls.min.js'
+    ];
+  if (WORKER) cdnList.push(WORKER + '/hls.js');
+
+  hlsLoadPromise = new Promise((resolve) => {
+    let i = 0;
+    function next() {
+      if (window.Hls) { resolve(true); return; }
+      if (i >= cdnList.length) { resolve(false); return; }
+      const s = document.createElement('script');
+      s.src = cdnList[i++];
+      s.async = true;
+      s.onload = () => resolve(!!window.Hls);
+      s.onerror = () => { s.remove(); next(); };
+      document.head.appendChild(s);
+    }
+    next();
+  });
+  return hlsLoadPromise;
+}
+
 // ===== 路径翻译 =====
 // 页面沿用旧 Worker 的接口风格，这里翻译成源站的真实路径。
-// 好处是所有 html 一行都不用改，风险面最小。
 function translatePath(path) {
   let p = path.split('?')[0];
   const qs = path.indexOf('?') >= 0 ? path.slice(path.indexOf('?')) : '';
@@ -116,21 +143,65 @@ function translatePath(path) {
   return p + qs;
 }
 
+function buildEpisodes(it) {
+  const id = String(it.id || it.video_id || '');
+  if (Array.isArray(it.episodes) && it.episodes.length) {
+    return it.episodes.map((e, idx) => {
+      const n = String(e.ep_num || e.ep || (idx + 1));
+      return {
+        ep: n,
+        url: n === '1' ? SITE + '/video/' + id + '/' : SITE + '/video/' + id + '/ep-' + n + '/',
+        title: '第' + n + '集',
+        duration: e.duration || 0
+      };
+    });
+  }
+  const count = Number(it.episode_count || it.total_episodes || 0);
+  const eps = [];
+  for (let i = 1; i <= Math.max(1, count); i++) {
+    const n = String(i);
+    eps.push({
+      ep: n,
+      url: n === '1' ? SITE + '/video/' + id + '/' : SITE + '/video/' + id + '/ep-' + n + '/',
+      title: '第' + n + '集',
+      duration: 0
+    });
+  }
+  return eps;
+}
+
 // Worker 的返回格式与源站不同，这里把源站原始响应包成页面期望的形状。
-// 页面读的是 {list:[...], total, page}，源站给的是 {data:{items, pagination}}。
+// 页面读的是 {list:[...], total, page, pagecount}，源站给的是 {data:{items, pagination}}。
 function shapeResponse(path, raw) {
   const p = path.split('?')[0];
   if (p === '/' || p === '/categories') return raw;
   const d = raw && raw.data;
   if (!d) return raw;
-  // 详情：包成 list
-  if (/^\/detail\//.test(p)) return { list: [fromItem(d)], total: 1 };
-  // 分类 / 搜索 / 榜单：items -> list
-  if (d.items) {
-    const pg = d.pagination || {};
-    return { list: d.items.map(fromItem), total: pg.total || 0, page: pg.page || 1 };
+  // 详情：包成 list，并补齐剧集列表
+  if (/^\/detail\//.test(p)) {
+    const item = fromItem(d);
+    item.episodes = buildEpisodes(d);
+    return { list: [item], total: 1, page: 1, pagecount: 1, source: 'direct' };
   }
-  if (d.id) return { list: [fromItem(d)], total: 1 };
+  // 分类 / 搜索 / 榜单 / 吃瓜：items -> list，并补齐 pagecount
+  if (Array.isArray(d.items)) {
+    const pg = d.pagination || {};
+    const total = Number(pg.total || d.items.length || 0);
+    const size = Number(pg.size || PAGE_SIZE) || PAGE_SIZE;
+    const pagecount = Number(pg.pages) || Math.max(1, Math.ceil(total / size));
+    return {
+      list: d.items.map(fromItem),
+      total,
+      page: Number(pg.page || 1) || 1,
+      pagecount,
+      source: 'direct'
+    };
+  }
+  if (d.id) {
+    const item = fromItem(d);
+    item.episodes = buildEpisodes(d);
+    return { list: [item], total: 1, page: 1, pagecount: 1, source: 'direct' };
+  }
   return raw;
 }
 
@@ -144,7 +215,8 @@ async function api(path, options) {
     return shapeResponse(path, await r.json());
   } catch (e) {
     // 直连失败才回落 Worker，路径用原始的 Worker 风格
-    const r2 = await fetch(WORKER + '/api' + path, Object.assign({ headers: Object.assign({}, UA_HEADERS) }, options || {}));
+    const sig = await signHeaders('/api' + path);
+    const r2 = await fetch(WORKER + '/api' + path, Object.assign({ headers: Object.assign({}, UA_HEADERS, sig) }, options || {}));
     if (!r2.ok) throw e;
     return await r2.json();
   }
@@ -171,15 +243,27 @@ function remarksOf(it) {
 }
 
 function fromItem(it) {
+  const id = it.slug && !it.id ? ('topic_' + it.slug) : String(it.video_id || it.id || '');
+  const epCount = Number(it.episode_count || it.total_episodes || (Array.isArray(it.episodes) ? it.episodes.length : 0) || 0);
+  const remarks = it.slug && it.video_count !== undefined
+    ? (it.video_count + '部')
+    : remarksOf(it);
   return {
-    vod_id: String(it.id),
-    vod_name: cleanTitle(it.title),
+    vod_id: id,
+    vod_name: cleanTitle(it.title || it.content || ''),
     vod_pic: mediaUrl(it.cover || ''),
-    vod_remarks: remarksOf(it),
+    vod_remarks: remarks,
     vod_score: it.score || '',
-    vod_desc: it.description || '',
-    episode_count: Number(it.episode_count || 0),
-    total_episodes: Number(it.total_episodes || 0),
+    vod_desc: it.description || it.intro || '',
+    vod_tags: Array.isArray(it.tags) ? it.tags : [],
+    vod_year: String(it.created_at || '').slice(0, 4),
+    vod_episode_count: epCount,
+    vod_finished: !!it.is_finished,
+    vod_created: it.created_at || '',
+    vod_author: (it.author && it.author.name) || '',
+    vod_hot: (it.counts && it.counts.hot) || it.hot || 0,
+    episode_count: epCount,
+    total_episodes: Number(it.total_episodes || epCount || 0),
     is_finished: !!it.is_finished
   };
 }
@@ -198,8 +282,7 @@ function gridHtml(list) {
 
 // 解封面。支持两种形态：
 // 1. 卡片带 data-cover，图在 .cover img 里
-// 2. 任意 img 直接挂 src，播放页海报和推荐位属于这种
-// 两种都必须解，否则浏览器拿到密文就是一串裂图。
+// 2. 任意 img 直接挂 data-src，播放页海报和推荐位属于这种
 async function hydrateCovers(root) {
   const jobs = [];
 
@@ -231,11 +314,10 @@ async function hydrateCovers(root) {
 // 所以用 MutationObserver 监听整篇文档，新卡片一出现就解封面。
 function bootCoverObserver() {
   if (typeof MutationObserver === 'undefined' || !document.body) return;
+  document.querySelectorAll('a[data-official-link]').forEach((a) => { a.href = SITE; });
   const scan = (node) => {
     if (!node || node.nodeType !== 1) return;
     hydrateCovers(node);
-    // 新增节点本身就是带 data-src 的 img 时，querySelectorAll 查不到自己，
-    // 单独补一次，否则单张海报会一直停在占位图。
     if (node.matches && node.matches('img[data-src]:not([data-src-done])')) {
       const url = node.getAttribute('data-src');
       node.setAttribute('data-src-done', '1');
@@ -312,68 +394,14 @@ async function loadMeta() {
   return { cats: CATS_FALLBACK, sorts: SORTS_FALLBACK };
 }
 
-// ===== 页面级接口：直连源站并归一化 =====
-async function getCategory(tid, sort, page, size) {
-  const q = '/videos/category/' + encodeURIComponent(tid) + '?page=' + page + '&size=' + size + '&sort=' + encodeURIComponent(sort || 'latest');
-  const d = await api(q);
-  const items = (d && d.data && d.data.items) || [];
-  const pg = (d && d.data && d.data.pagination) || {};
-  return { list: items.map(fromItem), page: pg.page || page, total: pg.total || 0, hasMore: items.length >= size };
-}
-
-async function getDetail(id) {
-  const d = await api('/videos/' + encodeURIComponent(id));
-  const it = (d && d.data) || {};
-  const eps = [];
-  const n = Number(it.episode_count || it.total_episodes || 1);
-  for (let i = 1; i <= n; i++) eps.push({ ep: String(i), url: SITE + '/video/' + id + '/' });
-  return { item: fromItem(it), episodes: eps, raw: it };
-}
-
-async function getTopics() {
-  const d = await api('/topics');
-  const items = (d && d.data && d.data.items) || [];
-  return items.map((t, i) => ({
-    vod_id: 'topic_' + (t.slug || i),
-    vod_name: cleanTitle(t.title),
-    vod_pic: mediaUrl(t.cover || ''),
-    vod_remarks: (t.video_count || t.count || 0) + ' 部'
-  }));
-}
-
-async function getChigua(cate, page, size) {
-  const d = await api('/chigua?cate=' + encodeURIComponent(cate || 'all') + '&page=' + page + '&size=' + size);
-  const items = (d && d.data && d.data.items) || [];
-  return {
-    list: items.map((p) => ({
-      vod_id: String(p.id),
-      vod_name: cleanTitle(p.title || p.content || ''),
-      vod_pic: mediaUrl(p.cover || ''),
-      vod_remarks: p.created_at || ''
-    })),
-    total: (d && d.data && d.data.pagination && d.data.pagination.total) || 0
-  };
-}
-
-async function getSearch(kw, page, size) {
-  const d = await api('/search?q=' + encodeURIComponent(kw) + '&page=' + page + '&size=' + size);
-  const items = (d && d.data && d.data.items) || [];
-  return {
-    list: items.map(fromItem),
-    total: (d && d.data && d.data.pagination && d.data.pagination.total) || 0
-  };
-}
-
-// ===== 浏览器端取播放地址：直连源站的加密通道 =====
-// 站点把业务接口放在 dx150-edge-v1 通道里，握手是 ECDH P-256，
-// 派生用 HKDF-SHA256，载荷是 AES-GCM。全部用 WebCrypto 实现。
-const DX_PROTOCOL = 'dx150-edge-v1';
-const DX_ENDPOINTS = {
+// ===== 浏览器端加密通道（保留供直连或调试使用）=====
+const DX_PROTOCOL = String(HG_CFG.dxProtocol || 'dx150-edge-v1');
+const DX_ENDPOINTS = Object.assign({
   user: '/api/user/request',
   playback: '/api/playback/request',
   public: '/api/public/request',
   dynamic: '/api/dynamic/request'
-};
+}, HG_CFG.dxEndpoints || {});
 
 function dxB64u(bytes) {
   let s = '';
@@ -468,10 +496,7 @@ function dxPacket(method, path, obj) {
   return { method, path, body: dxB64(bytes), content_type: obj === undefined ? '' : 'application/json', visitor_id: '' };
 }
 
-// 取播放地址。
-// 实测：源站加密端点对 Origin 为 github.io 的请求返回 403，
-// 而浏览器跨域 POST 必然带 Origin，所以播放这一步必须走 Worker。
-// 好在只此一步，列表、封面、m3u8、分片全部由浏览器直连。
+// 取播放地址：源站加密端点对非源站 Origin 返回 403，因此经 Worker 代理
 async function getPlay(id, ep) {
   const path = '/play?url=' + encodeURIComponent(SITE + '/video/' + id + '/') + '&ep=' + ep;
   const sig = await signHeaders('/api' + path);
@@ -483,7 +508,7 @@ async function getPlay(id, ep) {
 }
 
 // 页面就绪即开始监听新卡片并解封面
-if (typeof document !== "undefined") {
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootCoverObserver);
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootCoverObserver);
   else bootCoverObserver();
 }

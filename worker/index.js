@@ -1,28 +1,30 @@
-// 黄果短剧解析 Worker（Cloudflare Workers 免费档）
-// 数据来源：https://huangguoai.com
+// 黄果短剧解析 Worker（Cloudflare Workers 免费档，ES Module 入口）
+// 默认数据来源：https://huangguoai.io（可通过环境变量 SITE_URL 覆盖）
 // 适配参考：jinshengchan/huangguo-fongmi、cluntop/tvbox(huangguo.py / huangguo2.py)
 //
-// 设计要点：
-// 1. 官方 JSON 接口优先（/api/videos/category、/api/ranks、/api/videos/{id}、/api/videos/{id}/play、/api/topics、/api/search），
-//    HTML 抓取仅作兜底 —— 官方接口含分页元数据、评分、标签、时长，比正则可靠。
-// 2. 封面为 AES-CBC 加密的**原始二进制**（非 base64 文本），须按二进制解密后校验图片魔数。
-// 3. m3u8 为 AES-128 加密切片，通过 /raw 代理重写分片与密钥 URI，保证继续走本 Worker。
-// 4. 浏览器 <video> 原生不支持 HLS，播放器库由 /hls.js 代理提供。
-// 5. 名称统一：剥离 sr-only 辅助文本与站点后缀，剧集标题一律规范为「第N集」。
-// 6. 列表解析一律**按容器块边界**切分（不再使用字符窗口），避免跨卡片串行污染。
-// 7. 播放解析优先用官方 /api/videos/{id}/play，并**对比声明时长与实际 m3u8 时长**，
-//    当源站只下发占位/预览片段时以 incomplete 标记返回，供前端如实提示（而非误判为解析失败）。
+// 可通过 wrangler.toml [vars] 或 Cloudflare Dashboard 环境变量覆盖的配置：
+// - SITE_URL: 上游源站地址（默认 https://huangguoai.io）
+// - IMG_KEY / IMG_IV: 封面 AES-CBC 解密密钥与 IV
+// - DX_PROTOCOL: 加密通道协议名（默认 dx150-edge-v1）
+// - DX_PLAYBACK_ENDPOINT / DX_USER_ENDPOINT / DX_PUBLIC_ENDPOINT / DX_DYNAMIC_ENDPOINT
+// - HLS_CDN_URLS: 逗号分隔的 hls.js CDN 地址列表
+// - ALLOWED_ORIGINS: CORS 允许的 Origin（默认 *，可设逗号分隔白名单）
+// - HG_SIG_SECRET: 可选，设置后对 /api/play 等业务接口启用 5 分钟窗口 HMAC-SHA256 签名校验
 
-const SITE = 'https://huangguoai.com';
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36';
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,OPTIONS',
-  'Access-Control-Allow-Headers': '*'
+const DEFAULTS = {
+  SITE_URL: 'https://huangguoai.io',
+  UA: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+  IMG_KEY: 'f5d965df75336270',
+  IMG_IV: '97b60394abc2fbe1',
+  DX_PROTOCOL: 'dx150-edge-v1',
+  DX_USER_ENDPOINT: '/api/user/request',
+  DX_PLAYBACK_ENDPOINT: '/api/playback/request',
+  DX_PUBLIC_ENDPOINT: '/api/public/request',
+  DX_DYNAMIC_ENDPOINT: '/api/dynamic/request',
+  HLS_CDN_URLS: 'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js,https://unpkg.com/hls.js@1.5.17/dist/hls.min.js',
+  ALLOWED_ORIGINS: '*'
 };
 
-const IMG_KEY = 'f5d965df75336270';
-const IMG_IV = '97b60394abc2fbe1';
 const EMPTY_PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
 const CATEGORIES = [
@@ -44,16 +46,62 @@ const SORTS = [
 const RANKS = ['hot', 'recommend', 'potential'];
 const CHIGUA = ['all', 'remen', 'yuanchuang'];
 
-function json(data, status) {
+function readConfig(env) {
+  const e = env || {};
+  const str = (k, fallback) => {
+    const v = e[k];
+    return typeof v === 'string' && v.trim() ? v.trim() : fallback;
+  };
+  const site = str('SITE_URL', DEFAULTS.SITE_URL).replace(/\/+$/, '');
+  const hlsCdns = str('HLS_CDN_URLS', DEFAULTS.HLS_CDN_URLS)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return {
+    site,
+    ua: str('UPSTREAM_UA', DEFAULTS.UA),
+    imgKey: str('IMG_KEY', DEFAULTS.IMG_KEY),
+    imgIv: str('IMG_IV', DEFAULTS.IMG_IV),
+    dxProtocol: str('DX_PROTOCOL', DEFAULTS.DX_PROTOCOL),
+    dxEp: {
+      user: str('DX_USER_ENDPOINT', DEFAULTS.DX_USER_ENDPOINT),
+      playback: str('DX_PLAYBACK_ENDPOINT', DEFAULTS.DX_PLAYBACK_ENDPOINT),
+      public: str('DX_PUBLIC_ENDPOINT', DEFAULTS.DX_PUBLIC_ENDPOINT),
+      dynamic: str('DX_DYNAMIC_ENDPOINT', DEFAULTS.DX_DYNAMIC_ENDPOINT)
+    },
+    hlsCdns: hlsCdns.length ? hlsCdns : DEFAULTS.HLS_CDN_URLS.split(','),
+    allowedOrigins: str('ALLOWED_ORIGINS', DEFAULTS.ALLOWED_ORIGINS),
+    sigSecret: str('HG_SIG_SECRET', '')
+  };
+}
+
+function buildCors(request, cfg) {
+  const allowed = cfg.allowedOrigins;
+  let allowOrigin = '*';
+  if (allowed && allowed !== '*') {
+    const list = allowed.split(',').map((s) => s.trim()).filter(Boolean);
+    const reqOrigin = request.headers.get('Origin') || '';
+    if (reqOrigin && list.includes(reqOrigin)) allowOrigin = reqOrigin;
+    else allowOrigin = list[0] || '*';
+  }
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type,Accept,X-HG-Ts,X-HG-Sig,X-HG-Proof'
+  };
+}
+
+function json(data, status, cors) {
   return new Response(JSON.stringify(data), {
     status: status || 200,
-    headers: { ...CORS, 'content-type': 'application/json;charset=utf-8', 'cache-control': 'no-store' }
+    headers: { ...cors, 'content-type': 'application/json;charset=utf-8', 'cache-control': 'no-store' }
   });
 }
-function abs(u) {
+
+function abs(u, site) {
   if (!u) return '';
   if (u.indexOf('//') === 0) return 'https:' + u;
-  if (u.charAt(0) === '/') return SITE + u;
+  if (u.charAt(0) === '/') return site + u;
   return u;
 }
 function stripSrOnly(s) {
@@ -95,12 +143,39 @@ function magic(b) {
   return '';
 }
 
-async function request(u, type) {
+async function hmacHex(secret, msg) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(msg)));
+  return Array.from(sig).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function verifySignature(request, url, cfg) {
+  if (!cfg.sigSecret) return { ok: true };
+  const tsHeader = request.headers.get('X-HG-Ts') || '';
+  const sigHeader = (request.headers.get('X-HG-Sig') || '').toLowerCase();
+  if (!tsHeader || !sigHeader) return { ok: false, reason: 'sig:missing' };
+  const ts = Number(tsHeader);
+  if (!Number.isFinite(ts)) return { ok: false, reason: 'sig:bad_ts' };
+  const nowWin = Math.floor(Date.now() / 1000 / 300);
+  const reqWin = Math.floor(ts / 300);
+  if (Math.abs(nowWin - reqWin) > 1) return { ok: false, reason: 'sig:expired' };
+  const expected = await hmacHex(cfg.sigSecret, reqWin + '\n' + url.pathname + url.search);
+  if (expected !== sigHeader) return { ok: false, reason: 'sig:mismatch' };
+  return { ok: true };
+}
+
+async function upstreamRequest(u, type, cfg) {
   try {
     const r = await fetch(u, {
       headers: {
-        'User-Agent': UA,
-        'Referer': SITE + '/',
+        'User-Agent': cfg.ua,
+        'Referer': cfg.site + '/',
         'Accept': type === 'json' ? 'application/json, text/plain, */*' : 'text/html,application/xhtml+xml,*/*;q=0.8'
       }
     });
@@ -113,14 +188,14 @@ async function request(u, type) {
     return type === 'json' ? null : '';
   }
 }
-const getHtml = (u) => request(u, 'html');
-const getJson = (u) => request(u, 'json');
+const getHtml = (u, cfg) => upstreamRequest(u, 'html', cfg);
+const getJson = (u, cfg) => upstreamRequest(u, 'json', cfg);
 
-async function aesDecrypt(bytes) {
+async function aesDecrypt(bytes, cfg) {
   if (!bytes || !bytes.length || bytes.length % 16) return null;
   try {
-    const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(IMG_KEY), 'AES-CBC', false, ['decrypt']);
-    const p = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: new TextEncoder().encode(IMG_IV) }, k, bytes));
+    const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(cfg.imgKey), 'AES-CBC', false, ['decrypt']);
+    const p = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: new TextEncoder().encode(cfg.imgIv) }, k, bytes));
     const n = p[p.length - 1];
     if (n > 0 && n <= 16 && p.slice(-n).every((x) => x === n)) return p.slice(0, -n);
     return p;
@@ -128,8 +203,8 @@ async function aesDecrypt(bytes) {
     return null;
   }
 }
-function imageProxy(u) {
-  return isRealImage(u) ? '/media?url=' + encodeURIComponent(abs(u)) : '';
+function imageProxy(u, site) {
+  return isRealImage(u) ? '/media?url=' + encodeURIComponent(abs(u, site)) : '';
 }
 function buildRemarks(it) {
   if (!it) return '';
@@ -144,11 +219,11 @@ function buildRemarks(it) {
   if (Array.isArray(it.tags) && it.tags.length) parts.push(it.tags.slice(0, 3).join('·'));
   return parts.join(' · ');
 }
-function fromApiItem(it) {
+function fromApiItem(it, site) {
   return {
     vod_id: String(it.id || it.video_id || ''),
     vod_name: cleanTitle(it.title || ''),
-    vod_pic: imageProxy(it.cover || ''),
+    vod_pic: imageProxy(it.cover || '', site),
     vod_remarks: buildRemarks(it),
     vod_score: it.score || 0,
     vod_hot: it.hot || 0,
@@ -160,8 +235,8 @@ function fromApiItem(it) {
     vod_created: it.created_at || ''
   };
 }
-function fromRankItem(it) {
-  const o = fromApiItem(it);
+function fromRankItem(it, site) {
+  const o = fromApiItem(it, site);
   o.vod_id = String(it.video_id || it.id || '');
   if (it.rank) o.vod_remarks = ('#' + it.rank + ' ' + (it.metric_label || '') + (it.metric_value || '') + ' · ' + o.vod_remarks).replace(/ · $/, '');
   return o;
@@ -177,7 +252,7 @@ function splitBlocks(html, cls) {
   for (let i = 0; i < starts.length; i++) out.push(html.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : Math.min(html.length, starts[i] + 8000)));
   return out;
 }
-function parseCards(html) {
+function parseCards(html, site) {
   const blocks = splitBlocks(html, 'hg-drama-card');
   const out = [];
   const seen = {};
@@ -205,7 +280,7 @@ function parseCards(html) {
     out.push({
       vod_id: id,
       vod_name: name,
-      vod_pic: imageProxy(pics[0] || ''),
+      vod_pic: imageProxy(pics[0] || '', site),
       vod_remarks: [em && cleanTitle(em[1]), sm && cleanTitle(sm[1])].filter(Boolean).join(' · '),
       vod_tags: [],
       vod_desc: dm ? cleanTitle(dm[1]) : ''
@@ -213,7 +288,7 @@ function parseCards(html) {
   }
   return out;
 }
-function parseRankCards(html) {
+function parseRankCards(html, site) {
   const blocks = splitBlocks(html, 'hg-rank-item');
   const out = [];
   const seen = {};
@@ -233,11 +308,11 @@ function parseRankCards(html) {
     while ((x = ri.exec(b))) if (isRealImage(x[1])) pics.push(x[1]);
     const tg = b.match(/hg-rank-item__tags[^>]*>([\s\S]*?)<\/[a-z]+>/i);
     seen[id] = 1;
-    out.push({ vod_id: id, vod_name: name, vod_pic: imageProxy(pics[0] || ''), vod_remarks: tg ? cleanTitle(tg[1]) : '排行榜', vod_tags: [], vod_desc: '' });
+    out.push({ vod_id: id, vod_name: name, vod_pic: imageProxy(pics[0] || '', site), vod_remarks: tg ? cleanTitle(tg[1]) : '排行榜', vod_tags: [], vod_desc: '' });
   }
   return out;
 }
-function parseChigua(html) {
+function parseChigua(html, site) {
   const starts = [];
   const re = /<a[^>]*class="[^"]*hg-post-card[^"]*"[^>]*>/g;
   let m;
@@ -256,12 +331,12 @@ function parseChigua(html) {
     const im = b.match(/<img[^>]+data-src="([^"]+)"/i) || b.match(/<img[^>]+src="([^"]+)"/i);
     const mm = b.match(/hg-post-card__meta[^>]*>([\s\S]*?)<\/p>/i);
     seen[pid] = 1;
-    out.push({ vod_id: 'archives_' + pid, vod_name: name, vod_pic: imageProxy(im ? im[1] : ''), vod_remarks: mm ? cleanTitle(mm[1]) : '吃瓜', vod_tags: [], vod_desc: '' });
+    out.push({ vod_id: 'archives_' + pid, vod_name: name, vod_pic: imageProxy(im ? im[1] : '', site), vod_remarks: mm ? cleanTitle(mm[1]) : '吃瓜', vod_tags: [], vod_desc: '' });
   }
   return out;
 }
-function parseEpisodes(id, html) {
-  const list = [{ ep: '1', url: SITE + '/video/' + id + '/', title: epTitle(1) }];
+function parseEpisodes(id, html, site) {
+  const list = [{ ep: '1', url: site + '/video/' + id + '/', title: epTitle(1) }];
   const seen = { '1': 1 };
   const re = new RegExp('href="([^"]*\\/video\\/' + id + '\\/ep-(\\d+)\\/)"', 'gi');
   let m;
@@ -269,7 +344,7 @@ function parseEpisodes(id, html) {
     const n = m[2];
     if (!seen[n]) {
       seen[n] = 1;
-      list.push({ ep: n, url: abs(m[1]), title: epTitle(n) });
+      list.push({ ep: n, url: abs(m[1], site), title: epTitle(n) });
     }
   }
   return list.sort((a, b) => Number(a.ep) - Number(b.ep));
@@ -286,37 +361,37 @@ function coverOf(html) {
   return og && isRealImage(og[1]) ? og[1] : '';
 }
 
-async function category(tid, sort, page, size) {
-  const api = await getJson(SITE + '/api/videos/category/' + encodeURIComponent(tid) + '?page=' + page + '&size=' + size + '&sort=' + encodeURIComponent(sort));
+async function category(tid, sort, page, size, cfg) {
+  const api = await getJson(cfg.site + '/api/videos/category/' + encodeURIComponent(tid) + '?page=' + page + '&size=' + size + '&sort=' + encodeURIComponent(sort), cfg);
   if (api && api.data && Array.isArray(api.data.items) && api.data.items.length) {
     const p = api.data.pagination || {};
-    return { list: api.data.items.map(fromApiItem), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
+    return { list: api.data.items.map((it) => fromApiItem(it, cfg.site)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
   }
-  const html = await getHtml(SITE + '/' + tid + ('/' + (page > 1 ? page + '/' : '')));
-  const cards = parseCards(html);
+  const html = await getHtml(cfg.site + '/' + tid + ('/' + (page > 1 ? page + '/' : '')), cfg);
+  const cards = parseCards(html, cfg.site);
   const pm = html.match(/data-panel-total="(\d+)"/);
   const total = pm ? Number(pm[1]) : 0;
   return { list: cards, page, pagecount: total ? Math.max(1, Math.ceil(total / size)) : 1, total: total || cards.length, limit: size, source: 'html' };
 }
-async function ranks(type, page, size) {
-  const api = await getJson(SITE + '/api/ranks/' + encodeURIComponent(type) + '?page=' + page + '&size=' + size);
+async function ranks(type, page, size, cfg) {
+  const api = await getJson(cfg.site + '/api/ranks/' + encodeURIComponent(type) + '?page=' + page + '&size=' + size, cfg);
   if (api && api.data && Array.isArray(api.data.items) && api.data.items.length) {
     const p = api.data.pagination || {};
-    return { list: api.data.items.map(fromRankItem), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
+    return { list: api.data.items.map((it) => fromRankItem(it, cfg.site)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
   }
-  const html = await getHtml(SITE + '/ranks/' + (type || 'hot') + ('/' + (page > 1 ? page + '/' : '')));
-  const cards = parseRankCards(html);
+  const html = await getHtml(cfg.site + '/ranks/' + (type || 'hot') + ('/' + (page > 1 ? page + '/' : '')), cfg);
+  const cards = parseRankCards(html, cfg.site);
   return { list: cards.slice(0, size), page, pagecount: 1, total: cards.length, limit: size, source: 'html' };
 }
-async function topics(slug, page, size) {
+async function topics(slug, page, size, cfg) {
   if (!slug) {
-    const api = await getJson(SITE + '/api/topics');
+    const api = await getJson(cfg.site + '/api/topics', cfg);
     const items = (api && api.data && api.data.items) || [];
     return {
       list: items.map((t) => ({
         vod_id: 'topic_' + t.slug,
         vod_name: cleanTitle(t.title),
-        vod_pic: imageProxy(t.cover || ''),
+        vod_pic: imageProxy(t.cover || '', cfg.site),
         vod_remarks: t.video_count + '部',
         vod_tags: [],
         vod_desc: t.intro || ''
@@ -324,22 +399,22 @@ async function topics(slug, page, size) {
       page: 1, pagecount: 1, total: items.length, limit: size, source: 'api'
     };
   }
-  const html = await getHtml(SITE + '/topics/' + encodeURIComponent(slug) + '/' + (page > 1 ? '?page=' + page : ''));
-  const cards = parseCards(html);
+  const html = await getHtml(cfg.site + '/topics/' + encodeURIComponent(slug) + '/' + (page > 1 ? '?page=' + page : ''), cfg);
+  const cards = parseCards(html, cfg.site);
   const pm = html.match(/data-pages="(\d+)"/);
   return { list: cards.slice(0, size), page, pagecount: pm ? Number(pm[1]) : 1, total: cards.length, limit: size, source: 'html' };
 }
-async function chigua(cate, page, size) {
+async function chigua(cate, page, size, cfg) {
   const base = cate && cate !== 'all' ? '/chigua/' + encodeURIComponent(cate) : '/chigua';
-  const html = await getHtml(SITE + base + '/' + (page > 1 ? 'page/' + page + '/' : ''));
-  const out = parseChigua(html);
+  const html = await getHtml(cfg.site + base + '/' + (page > 1 ? 'page/' + page + '/' : ''), cfg);
+  const out = parseChigua(html, cfg.site);
   const pm = html.match(/data-pages="(\d+)"/);
   return { list: out.slice(0, size), page, pagecount: pm ? Number(pm[1]) : 1, total: out.length, limit: size, source: 'html' };
 }
-async function detail(id) {
+async function detail(id, cfg) {
   if (/^archives_/.test(id)) {
     const pid = id.replace('archives_', '');
-    const html = await getHtml(SITE + '/archives/' + pid + '/');
+    const html = await getHtml(cfg.site + '/archives/' + pid + '/', cfg);
     const h1 = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1];
     const tt = (html.match(/<title>([\s\S]*?)<\/title>/i) || [])[1];
     let name = cleanTitle(h1 || tt);
@@ -349,37 +424,38 @@ async function detail(id) {
     if (vm) v = vm[1];
     return {
       list: [{
-        vod_id: id, vod_name: name, vod_pic: imageProxy(coverOf(html)),
+        vod_id: id, vod_name: name, vod_pic: imageProxy(coverOf(html), cfg.site),
         vod_remarks: '吃瓜', vod_desc: '', vod_tags: [],
         episodes: v ? [{ ep: '1', url: v, title: epTitle(1) }] : []
       }]
     };
   }
-  const api = await getJson(SITE + '/api/videos/' + encodeURIComponent(id));
-  const html = await getHtml(SITE + '/video/' + id + '/');
-  const fallbackEps = parseEpisodes(id, html);
+  const api = await getJson(cfg.site + '/api/videos/' + encodeURIComponent(id), cfg);
   if (api && api.data && api.data.id) {
     const d = api.data;
     const eps = (d.episodes || []).map((e) => {
       const n = String(e.ep_num);
       return {
         ep: n,
-        url: n === '1' ? SITE + '/video/' + id + '/' : SITE + '/video/' + id + '/ep-' + n + '/',
+        url: n === '1' ? cfg.site + '/video/' + id + '/' : cfg.site + '/video/' + id + '/ep-' + n + '/',
         title: epTitle(n),
         duration: e.duration || 0
       };
     });
+    const finalEps = eps.length
+      ? eps
+      : parseEpisodes(id, await getHtml(cfg.site + '/video/' + id + '/', cfg), cfg.site);
     return {
       list: [{
         vod_id: String(d.id),
         vod_name: cleanTitle(d.title || id),
-        vod_pic: imageProxy(d.cover || ''),
+        vod_pic: imageProxy(d.cover || '', cfg.site),
         vod_remarks: buildRemarks(d),
         vod_desc: d.description || '',
         vod_score: d.score || 0,
         vod_tags: d.tags || [],
         vod_year: (d.created_at || '').slice(0, 4),
-        vod_episode_count: d.episode_count || eps.length,
+        vod_episode_count: d.episode_count || finalEps.length,
         vod_finished: !!d.is_finished,
         vod_original: !!d.is_original,
         vod_created: d.created_at || '',
@@ -388,58 +464,60 @@ async function detail(id) {
         vod_play_count: (d.counts && d.counts.play) || 0,
         vod_like: (d.counts && d.counts.like) || 0,
         vod_collect: (d.counts && d.counts.collect) || 0,
-        episodes: eps.length ? eps : fallbackEps,
+        episodes: finalEps,
         source: 'api'
       }]
     };
   }
+  const html = await getHtml(cfg.site + '/video/' + id + '/', cfg);
+  const fallbackEps = parseEpisodes(id, html, cfg.site);
   return {
     list: [{
       vod_id: id,
       vod_name: cleanTitle((html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1]) || id,
-      vod_pic: imageProxy(coverOf(html)),
+      vod_pic: imageProxy(coverOf(html), cfg.site),
       vod_remarks: '', vod_desc: '', vod_tags: [],
       episodes: fallbackEps,
       source: 'html'
     }]
   };
 }
-async function search(keyword, page, size) {
-  const api = await getJson(SITE + '/api/search?keyword=' + encodeURIComponent(keyword) + '&page=' + page + '&size=' + size);
+async function search(keyword, page, size, cfg) {
+  const api = await getJson(cfg.site + '/api/search?keyword=' + encodeURIComponent(keyword) + '&page=' + page + '&size=' + size, cfg);
   if (api && api.data && Array.isArray(api.data.items) && api.data.items.length) {
     const p = api.data.pagination || {};
-    return { list: api.data.items.map(fromApiItem), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
+    return { list: api.data.items.map((it) => fromApiItem(it, cfg.site)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
   }
-  const html = await getHtml(SITE + '/search/video/' + encodeURIComponent(keyword) + '/');
-  const cards = parseCards(html);
+  const html = await getHtml(cfg.site + '/search/video/' + encodeURIComponent(keyword) + '/', cfg);
+  const cards = parseCards(html, cfg.site);
   return { list: cards, page, pagecount: 1, total: cards.length, limit: size, source: 'html' };
 }
 
-async function media(url) {
-  const fallback = () => new Response(EMPTY_PNG, { headers: { ...CORS, 'content-type': 'image/png' } });
+async function media(url, cfg, cors) {
+  const fallback = () => new Response(EMPTY_PNG, { headers: { ...cors, 'content-type': 'image/png' } });
   if (!/^https?:\/\//i.test(url || '')) return fallback();
   let r = null;
   try {
-    r = await fetch(url, { headers: { 'User-Agent': UA, 'Referer': SITE + '/' } });
+    r = await fetch(url, { headers: { 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' } });
   } catch (e) {
     return fallback();
   }
   if (!r || !r.ok) return fallback();
   const b = new Uint8Array(await r.arrayBuffer());
   const direct = magic(b);
-  if (direct) return new Response(b, { headers: { ...CORS, 'content-type': direct, 'cache-control': 'public,max-age=86400' } });
-  const p = await aesDecrypt(b);
+  if (direct) return new Response(b, { headers: { ...cors, 'content-type': direct, 'cache-control': 'public,max-age=86400' } });
+  const p = await aesDecrypt(b, cfg);
   const t = p ? magic(p) : '';
-  if (p && t) return new Response(p, { headers: { ...CORS, 'content-type': t, 'cache-control': 'public,max-age=86400' } });
+  if (p && t) return new Response(p, { headers: { ...cors, 'content-type': t, 'cache-control': 'public,max-age=86400' } });
   return fallback();
 }
-async function proxyRaw(url, origin) {
-  if (!/^https?:\/\//i.test(url || '')) return new Response(null, { status: 400, headers: CORS });
+async function proxyRaw(url, origin, cfg, cors) {
+  if (!/^https?:\/\//i.test(url || '')) return new Response(null, { status: 400, headers: cors });
   let r = null;
   try {
-    r = await fetch(url, { headers: { 'User-Agent': UA, 'Referer': SITE + '/' } });
+    r = await fetch(url, { headers: { 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' } });
   } catch (e) {
-    return new Response(null, { status: 502, headers: CORS });
+    return new Response(null, { status: 502, headers: cors });
   }
   const ct = r.headers.get('content-type') || '';
   const buf = new Uint8Array(await r.arrayBuffer());
@@ -457,25 +535,21 @@ async function proxyRaw(url, origin) {
       if (t.charAt(0) === '#') return line.replace(/URI="([^"]+)"/gi, (w, p1) => 'URI="' + rw(p1) + '"');
       return rw(t);
     }).join('\n');
-    return new Response(text, { headers: { ...CORS, 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' } });
+    return new Response(text, { headers: { ...cors, 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' } });
   }
-  return new Response(buf, { headers: { ...CORS, 'content-type': ct || 'application/octet-stream', 'cache-control': 'public,max-age=3600' } });
+  return new Response(buf, { headers: { ...cors, 'content-type': ct || 'application/octet-stream', 'cache-control': 'public,max-age=3600' } });
 }
-async function hlsLib() {
-  const cdns = [
-    'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',
-    'https://unpkg.com/hls.js@1.5.17/dist/hls.min.js'
-  ];
-  for (let i = 0; i < cdns.length; i++) {
+async function hlsLib(cfg, cors) {
+  for (let i = 0; i < cfg.hlsCdns.length; i++) {
     try {
-      const r = await fetch(cdns[i]);
+      const r = await fetch(cfg.hlsCdns[i]);
       if (r.ok) {
         const b = await r.arrayBuffer();
-        return new Response(b, { headers: { ...CORS, 'content-type': 'application/javascript;charset=utf-8', 'cache-control': 'public,max-age=604800' } });
+        return new Response(b, { headers: { ...cors, 'content-type': 'application/javascript;charset=utf-8', 'cache-control': 'public,max-age=604800' } });
       }
     } catch (e) {}
   }
-  return new Response('/* hls.js unavailable */', { status: 502, headers: { ...CORS, 'content-type': 'application/javascript' } });
+  return new Response('/* hls.js unavailable */', { status: 502, headers: { ...cors, 'content-type': 'application/javascript' } });
 }
 function m3u8Info(text) {
   let sec = 0;
@@ -490,67 +564,79 @@ function m3u8Info(text) {
   };
 }
 
-// 播放解析：官方 /api/videos/{id}/play 优先，页面 videoInitialData 兜底；
-// 并探测真实流时长以识别源站占位/预览片段
-
 // ===== dx150-edge-v1 加密协议（站点 2026-11-09 起启用）=====
 // 业务接口迁到 /api/{playback|public|dynamic|user}/request，内层才是真实 HTTP 请求。
 // 握手：ECDH P-256 -> HKDF-SHA256 派生双密钥 -> AES-GCM 双向加密。
-const DX_PROTOCOL='dx150-edge-v1';
-const DX_EP={user:'/api/user/request',playback:'/api/playback/request',public:'/api/public/request',dynamic:'/api/dynamic/request'};
-function dxB64u(b){let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
-function dxUb64u(v){const s=atob(v.replace(/-/g,'+').replace(/_/g,'/'));const b=new Uint8Array(s.length);for(let i=0;i<s.length;i++)b[i]=s.charCodeAt(i);return b;}
-function dxUb64(v){const s=atob(v);const b=new Uint8Array(s.length);for(let i=0;i<s.length;i++)b[i]=s.charCodeAt(i);return b;}
-function dxB64(b){let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return btoa(s);}
-function dxNonce(seq){const b=new Uint8Array(12);new DataView(b.buffer).setUint32(8,seq,false);return b;}
-const dxSessions={};
-async function dxOpen(scope,base){
-  const enc=new TextEncoder(),ecdh={name:'ECDH',namedCurve:'P-256'};
-  const pair=await crypto.subtle.generateKey(ecdh,false,['deriveBits']);
-  const pub=await crypto.subtle.exportKey('raw',pair.publicKey);
-  const hr=await fetch(base+DX_EP[scope],{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({v:1,type:'hello',client_pub:dxB64u(new Uint8Array(pub))})});
-  if(!hr.ok)throw new Error('dx hello '+hr.status);
-  const hello=await hr.json();
-  if(!hello||hello.v!==1||hello.type!=='hello')throw new Error('dx bad hello');
-  const sp=await crypto.subtle.importKey('raw',dxUb64u(hello.server_pub),ecdh,false,[]);
-  const shared=await crypto.subtle.deriveBits({name:'ECDH',public:sp},pair.privateKey,256);
-  const hkdf=await crypto.subtle.importKey('raw',shared,'HKDF',false,['deriveKey']);
-  const salt=dxUb64u(hello.salt);
-  const info=[DX_PROTOCOL,scope,hello.site,hello.kid,hello.sid].join('\n');
-  const mk=(d,o)=>crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt,info:enc.encode(info+'\n'+d)},hkdf,{name:'AES-GCM',length:256},false,[o]);
-  const k=await Promise.all([mk('req','encrypt'),mk('res','decrypt')]);
-  const lt=Math.floor(Date.now()/1000);
-  const s={info,kid:hello.kid,sid:hello.sid,off:hello.server_time-lt,exp:lt+hello.expires_at-hello.server_time,seq:0,rk:k[0],sk:k[1]};
-  dxSessions[scope]=s;return s;
+function dxB64u(b) { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function dxUb64u(v) { const s = atob(v.replace(/-/g, '+').replace(/_/g, '/')); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; }
+function dxUb64(v) { const s = atob(v); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; }
+function dxB64(b) { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return btoa(s); }
+function dxNonce(seq) { const b = new Uint8Array(12); new DataView(b.buffer).setUint32(8, seq, false); return b; }
+
+const dxSessions = {};
+
+async function dxOpen(scope, cfg) {
+  const enc = new TextEncoder();
+  const ecdh = { name: 'ECDH', namedCurve: 'P-256' };
+  const pair = await crypto.subtle.generateKey(ecdh, false, ['deriveBits']);
+  const pub = await crypto.subtle.exportKey('raw', pair.publicKey);
+  const hr = await fetch(cfg.site + cfg.dxEp[scope], {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' },
+    body: JSON.stringify({ v: 1, type: 'hello', client_pub: dxB64u(new Uint8Array(pub)) })
+  });
+  if (!hr.ok) throw new Error('dx hello ' + hr.status);
+  const hello = await hr.json();
+  if (!hello || hello.v !== 1 || hello.type !== 'hello') throw new Error('dx bad hello');
+  const sp = await crypto.subtle.importKey('raw', dxUb64u(hello.server_pub), ecdh, false, []);
+  const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: sp }, pair.privateKey, 256);
+  const hkdf = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+  const salt = dxUb64u(hello.salt);
+  const info = [cfg.dxProtocol, scope, hello.site, hello.kid, hello.sid].join('\n');
+  const mk = (d, o) => crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode(info + '\n' + d) }, hkdf, { name: 'AES-GCM', length: 256 }, false, [o]);
+  const k = await Promise.all([mk('req', 'encrypt'), mk('res', 'decrypt')]);
+  const lt = Math.floor(Date.now() / 1000);
+  const s = { info, kid: hello.kid, sid: hello.sid, off: hello.server_time - lt, exp: lt + hello.expires_at - hello.server_time, seq: 0, rk: k[0], sk: k[1] };
+  dxSessions[cfg.site + '|' + scope] = s;
+  return s;
 }
-async function dxCall(scope,base,packet){
-  const enc=new TextEncoder();
-  let s=dxSessions[scope];
-  if(!s||s.exp<=Math.floor(Date.now()/1000)+5)s=await dxOpen(scope,base);
-  const seq=++s.seq,ts=Math.floor(Date.now()/1000)+s.off,iv=dxNonce(seq);
-  const p=d=>({name:'AES-GCM',iv,additionalData:enc.encode([s.info,d,seq,ts].join('\n'))});
-  const c=await crypto.subtle.encrypt(p('req'),s.rk,enc.encode(JSON.stringify({request:packet})));
-  const rr=await fetch(base+DX_EP[scope],{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({v:1,type:'call',kid:s.kid,sid:s.sid,seq,ts,ciphertext:dxB64u(new Uint8Array(c))})});
-  if(!rr.ok){delete dxSessions[scope];throw new Error('dx call '+rr.status);}
-  const j=await rr.json();
-  const plain=await crypto.subtle.decrypt(p('res'),s.sk,dxUb64u(j.ciphertext));
-  const inner=JSON.parse(new TextDecoder().decode(plain));
-  return {status:inner.status,body:new TextDecoder().decode(dxUb64(inner.body))};
+async function dxCall(scope, cfg, packet) {
+  const enc = new TextEncoder();
+  const key = cfg.site + '|' + scope;
+  let s = dxSessions[key];
+  if (!s || s.exp <= Math.floor(Date.now() / 1000) + 5) s = await dxOpen(scope, cfg);
+  const seq = ++s.seq;
+  const ts = Math.floor(Date.now() / 1000) + s.off;
+  const iv = dxNonce(seq);
+  const p = (d) => ({ name: 'AES-GCM', iv, additionalData: enc.encode([s.info, d, seq, ts].join('\n')) });
+  const c = await crypto.subtle.encrypt(p('req'), s.rk, enc.encode(JSON.stringify({ request: packet })));
+  const rr = await fetch(cfg.site + cfg.dxEp[scope], {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' },
+    body: JSON.stringify({ v: 1, type: 'call', kid: s.kid, sid: s.sid, seq, ts, ciphertext: dxB64u(new Uint8Array(c)) })
+  });
+  if (!rr.ok) {
+    delete dxSessions[key];
+    throw new Error('dx call ' + rr.status);
+  }
+  const j = await rr.json();
+  const plain = await crypto.subtle.decrypt(p('res'), s.sk, dxUb64u(j.ciphertext));
+  const inner = JSON.parse(new TextDecoder().decode(plain));
+  return { status: inner.status, body: new TextDecoder().decode(dxUb64(inner.body)) };
 }
-function dxPacket(method,path,obj){
-  const bytes=new TextEncoder().encode(obj===undefined?'':JSON.stringify(obj));
-  return {method,path,body:dxB64(bytes),content_type:obj===undefined?'':'application/json',visitor_id:''};
+function dxPacket(method, path, obj) {
+  const bytes = new TextEncoder().encode(obj === undefined ? '' : JSON.stringify(obj));
+  return { method, path, body: dxB64(bytes), content_type: obj === undefined ? '' : 'application/json', visitor_id: '' };
 }
-async function playViaDx(id,ep){
-  const base=SITE;
-  const r=await dxCall('playback',base,dxPacket('POST','/api/videos/'+id+'/episodes/'+ep+'/playback',{}));
-  if(r.status!==200)return null;
-  const d=JSON.parse(r.body).data||{};
-  const st=d.streams||{};
-  return {url:st.main||st.preview||'',hevc:st.hevc||'',cdn:d.cdn||{},duration:0};
+async function playViaDx(id, ep, cfg) {
+  const r = await dxCall('playback', cfg, dxPacket('POST', '/api/videos/' + id + '/episodes/' + ep + '/playback', {}));
+  if (r.status !== 200) return null;
+  const d = JSON.parse(r.body).data || {};
+  const st = d.streams || {};
+  return { url: st.main || st.preview || '', hevc: st.hevc || '', cdn: d.cdn || {}, duration: 0 };
 }
 
-async function play(page, ep) {
+async function play(page, ep, cfg) {
   const id = (String(page || '').match(/\/video\/(\d+)/) || String(page || '').match(/^(\d+)$/) || [])[1] || '';
   const epNum = String(ep || '1');
   let stream = '';
@@ -559,7 +645,7 @@ async function play(page, ep) {
   let source = 'page';
 
   if (id) {
-    const api = await getJson(SITE + '/api/videos/' + id + '/play?ep=' + encodeURIComponent(epNum));
+    const api = await getJson(cfg.site + '/api/videos/' + id + '/play?ep=' + encodeURIComponent(epNum), cfg);
     if (api && api.data && api.data.video_url) {
       stream = String(api.data.video_url || '');
       declared = Number(api.data.duration) || 0;
@@ -568,7 +654,7 @@ async function play(page, ep) {
     }
   }
   if (!stream) {
-    const html = await getHtml(page);
+    const html = await getHtml(page, cfg);
     const m = html.match(/id=["']videoInitialData["'][^>]*>([\s\S]*?)<\/script>/i);
     if (m) {
       try {
@@ -588,7 +674,7 @@ async function play(page, ep) {
   let incomplete = false;
   if (stream && /\.m3u8/i.test(stream)) {
     try {
-      const r = await fetch(stream, { headers: { 'User-Agent': UA, 'Referer': SITE + '/' } });
+      const r = await fetch(stream, { headers: { 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' } });
       if (r.ok) {
         probe = m3u8Info(await r.text());
         if (declared && probe.duration && probe.duration < declared * 0.8) incomplete = true;
@@ -598,16 +684,19 @@ async function play(page, ep) {
   return { id, ep: epNum, stream, declared, title, source, probe, incomplete };
 }
 
-async function handle(request) {
-  if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
+async function handle(request, env) {
+  const cfg = readConfig(env);
+  const cors = buildCors(request, cfg);
+  if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
+
   const url = new URL(request.url);
   const origin = url.origin;
   try {
-    if (url.pathname === '/hls.js') return hlsLib();
-    if (url.pathname === '/media') return media(url.searchParams.get('url'));
-    if (url.pathname === '/raw') return proxyRaw(url.searchParams.get('url'), origin);
+    if (url.pathname === '/hls.js') return hlsLib(cfg, cors);
+    if (url.pathname === '/media') return media(url.searchParams.get('url'), cfg, cors);
+    if (url.pathname === '/raw') return proxyRaw(url.searchParams.get('url'), origin, cfg, cors);
     if (url.pathname.indexOf('/api') !== 0) {
-      return new Response('Huangguo Parser API', { headers: { ...CORS, 'content-type': 'text/plain;charset=utf-8' } });
+      return new Response('Huangguo Parser API', { headers: { ...cors, 'content-type': 'text/plain;charset=utf-8' } });
     }
 
     const p = url.pathname.slice(4);
@@ -615,57 +704,90 @@ async function handle(request) {
     const size = Math.min(60, Math.max(1, Number(url.searchParams.get('size') || 24) || 24));
     const sort = url.searchParams.get('sort') || 'latest';
 
-    if (p === '/') return json({ status: 'ok', categories: CATEGORIES, sorts: SORTS });
-    if (p === '/categories') return json({ categories: CATEGORIES, sorts: SORTS, ranks: RANKS, chigua: CHIGUA });
+    if (p === '/' || p === '') {
+      return json({
+        status: 'ok',
+        site: cfg.site,
+        dxProtocol: cfg.dxProtocol,
+        sigRequired: !!cfg.sigSecret,
+        categories: CATEGORIES,
+        sorts: SORTS
+      }, 200, cors);
+    }
+    if (p === '/categories') return json({ categories: CATEGORIES, sorts: SORTS, ranks: RANKS, chigua: CHIGUA }, 200, cors);
+
+    // 可选签名校验：仅当环境变量配置了 HG_SIG_SECRET 时生效
+    const sigCheck = await verifySignature(request, url, cfg);
+    if (!sigCheck.ok) return json({ error: sigCheck.reason }, 403, cors);
+
     if (p === '/all') {
       const out = { categories: CATEGORIES, sorts: SORTS, ranks: RANKS, chigua: CHIGUA, sections: {} };
       const sec = async (k, fn) => {
         try { out.sections[k] = await fn(); } catch (e) { out.sections[k] = { error: String(e) }; }
       };
-      await sec('recommend', () => category('ai-duanju', 'latest', 1, 12));
-      await sec('ranksHot', () => ranks('hot', 1, 10));
-      await sec('topics', () => topics('', 1, 9));
-      await sec('chigua', () => chigua('all', 1, 8));
-      return json(out);
+      await sec('recommend', () => category('ai-duanju', 'latest', 1, 12, cfg));
+      await sec('ranksHot', () => ranks('hot', 1, 10, cfg));
+      await sec('topics', () => topics('', 1, 9, cfg));
+      await sec('chigua', () => chigua('all', 1, 8, cfg));
+      return json(out, 200, cors);
     }
-    if (p.indexOf('/category/') === 0) return json(await category(p.split('/')[2] || 'ai-duanju', sort, page, size));
-    if (p.indexOf('/ranks/') === 0) return json(await ranks(p.split('/')[2] || 'hot', page, size));
-    if (p.indexOf('/topics') === 0) return json(await topics(url.searchParams.get('slug') || '', page, size));
-    if (p.indexOf('/chigua') === 0) return json(await chigua(url.searchParams.get('cate') || 'all', page, size));
-    if (p.indexOf('/search/') === 0) return json(await search(decodeURIComponent(p.split('/')[2] || ''), page, size));
-    if (p.indexOf('/detail/') === 0) return json(await detail(p.split('/')[2] || ''));
+    if (p.indexOf('/category/') === 0) return json(await category(p.split('/')[2] || 'ai-duanju', sort, page, size, cfg), 200, cors);
+    if (p.indexOf('/ranks/') === 0) return json(await ranks(p.split('/')[2] || 'hot', page, size, cfg), 200, cors);
+    if (p.indexOf('/topics') === 0) return json(await topics(url.searchParams.get('slug') || '', page, size, cfg), 200, cors);
+    if (p.indexOf('/chigua') === 0) return json(await chigua(url.searchParams.get('cate') || 'all', page, size, cfg), 200, cors);
+    if (p.indexOf('/search/') === 0) return json(await search(decodeURIComponent(p.split('/')[2] || ''), page, size, cfg), 200, cors);
+    if (p.indexOf('/detail/') === 0) return json(await detail(p.split('/')[2] || '', cfg), 200, cors);
     if (p === '/play') {
       const rawParam = decodeURIComponent(url.searchParams.get('url') || '');
       const epParam = url.searchParams.get('ep') || '1';
       const idMatch = (String(rawParam).match(/\/video\/(\d+)/) || String(rawParam).match(/^(\d+)$/) || [])[1] || '';
       if (idMatch) {
         try {
-          const dx = await playViaDx(idMatch, epParam);
+          const dx = await playViaDx(idMatch, epParam, cfg);
           if (dx && dx.url) {
             let probe = null;
             try {
-              const hdr = { 'User-Agent': UA, 'Referer': SITE + '/' };
+              const hdr = { 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' };
               if (dx.cdn && dx.cdn.authKey) hdr[dx.cdn.authKey] = dx.cdn.authValue || '';
               const pr = await fetch(dx.url, { headers: hdr });
-              if (pr.ok) {
-                const t = await pr.text();
-                let sec = 0; const re = /#EXTINF:([\d.]+)/g; let m;
-                while ((m = re.exec(t))) sec += parseFloat(m[1]);
-                probe = { duration: Math.round(sec * 10) / 10, segments: (t.match(/#EXTINF/g) || []).length };
-              }
+              if (pr.ok) probe = m3u8Info(await pr.text());
             } catch (e) {}
-            return json({ url: dx.url, proxy: origin + '/raw?url=' + encodeURIComponent(dx.url), preferDirect: true, id: idMatch, ep: epParam, hevc: dx.hevc || '', source: 'dx150', declaredDuration: probe ? probe.duration : 0, workerProbe: probe });
+            return json({
+              url: dx.url,
+              proxy: origin + '/raw?url=' + encodeURIComponent(dx.url),
+              preferDirect: true,
+              id: idMatch,
+              ep: epParam,
+              hevc: dx.hevc || '',
+              source: 'dx150',
+              declaredDuration: probe ? probe.duration : 0,
+              workerProbe: probe
+            }, 200, cors);
           }
         } catch (e) {}
       }
-      const info = await play(rawParam, epParam);
-      return json({ url: info.stream, proxy: info.stream ? origin + '/raw?url=' + encodeURIComponent(info.stream) : '', preferDirect: true, id: info.id, ep: info.ep, title: info.title, source: info.source, declaredDuration: info.declared, workerProbe: info.probe });
+      const info = await play(rawParam, epParam, cfg);
+      return json({
+        url: info.stream,
+        proxy: info.stream ? origin + '/raw?url=' + encodeURIComponent(info.stream) : '',
+        preferDirect: true,
+        id: info.id,
+        ep: info.ep,
+        title: info.title,
+        source: info.source,
+        declaredDuration: info.declared,
+        workerProbe: info.probe
+      }, 200, cors);
     }
-    if (p === '/recommend') return json(await category('ai-duanju', 'latest', 1, 20));
-    return json(await category(p.replace(/^\//, '').replace(/\/$/, '') || 'ai-duanju', sort, page, size));
+    if (p === '/recommend') return json(await category('ai-duanju', 'latest', 1, 20, cfg), 200, cors);
+    return json(await category(p.replace(/^\//, '').replace(/\/$/, '') || 'ai-duanju', sort, page, size, cfg), 200, cors);
   } catch (e) {
-    return json({ error: String((e && e.message) || e) }, 502);
+    return json({ error: String((e && e.message) || e) }, 502, cors);
   }
 }
 
-addEventListener('fetch', (event) => event.respondWith(handle(event.request)));
+export default {
+  async fetch(request, env) {
+    return handle(request, env);
+  }
+};

@@ -2,3 +2,18 @@ name = "huangguo-parser"
 main = "worker/index.js"
 compatibility_date = "2026-10-01"
 workers_dev = true
+
+# 易变配置统一外置：上游换域名、换密钥或调整协议参数时，
+# 可直接在 Cloudflare Dashboard -> Settings -> Variables 中覆盖，无需改代码重新发版。
+[vars]
+SITE_URL = "https://huangguoai.io"
+IMG_KEY = "f5d965df75336270"
+IMG_IV = "97b60394abc2fbe1"
+DX_PROTOCOL = "dx150-edge-v1"
+DX_PLAYBACK_ENDPOINT = "/api/playback/request"
+DX_USER_ENDPOINT = "/api/user/request"
+DX_PUBLIC_ENDPOINT = "/api/public/request"
+DX_DYNAMIC_ENDPOINT = "/api/dynamic/request"
+HLS_CDN_URLS = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js,https://unpkg.com/hls.js@1.5.17/dist/hls.min.js"
+ALLOWED_ORIGINS = "*"
+# 如需开启反爬签名校验，请通过 `npx wrangler secret put HG_SIG_SECRET` 设置密钥（并与前端 config.js 保持一致）。

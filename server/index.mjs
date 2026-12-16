@@ -51,7 +51,9 @@ const ALLOWED_STATIC = new Map([
   ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/play.css', { file: 'play.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/app.js', { file: 'app.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=300' }],
-  ['/config.js', { file: 'config.js', type: 'application/javascript; charset=utf-8', cache: 'no-store' }]
+  ['/config.js', { file: 'config.js', type: 'application/javascript; charset=utf-8', cache: 'no-store' }],
+  ['/favicon.svg', { file: 'favicon.svg', type: 'image/svg+xml', cache: 'public, max-age=86400' }],
+  ['/favicon.ico', { file: 'favicon.svg', type: 'image/svg+xml', cache: 'public, max-age=86400' }]
 ]);
 
 const BASE_SECURITY_HEADERS = {
@@ -69,6 +71,7 @@ const STEALTH_LOGIN_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>Sign In</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' rx='14' fill='%23181818' stroke='%23333' stroke-width='3'/%3E%3Crect x='20' y='30' width='24' height='18' rx='4' fill='none' stroke='%23999' stroke-width='4'/%3E%3Cpath d='M25 30v-5a7 7 0 0 1 14 0v5' fill='none' stroke='%23999' stroke-width='4'/%3E%3C/svg%3E">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;background:#0d0d0d;color:#f3f3f3;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
@@ -413,6 +416,11 @@ const server = http.createServer(async (req, res) => {
 
     // 2. 全局鉴权拦截：未登录不暴露任何 HTML/JS/CSS/API 信息
     if (!isAuthed(req)) {
+      if (pathname === '/favicon.ico' || pathname === '/favicon.svg') {
+        res.writeHead(204, BASE_SECURITY_HEADERS);
+        res.end();
+        return;
+      }
       if (isBackendPath(pathname) || pathname.endsWith('.js') || pathname.endsWith('.css') || pathname.endsWith('.json')) {
         writeJson(res, 401, {});
         return;

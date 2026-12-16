@@ -24,7 +24,7 @@ const mockServer = http.createServer((req, res) => {
     const cat = u.searchParams.get('category') || 'all';
     const all = [
       { id: 'p1', title: '开源测试流 Alpha', author: 'Mux', tags: ['测试'], duration: '10:00', cover: '', playUrl: PUBLIC_HLS, cat: 'featured' },
-      { id: 'p2', title: '开源测试流 Beta', author: 'Mux', tags: ['演示'], duration: '05:30', cover: '', playUrl: PUBLIC_HLS, cat: 'all' }
+      { id: 'p2', title: 'Big Buck Bunny 开源测试片 [1080P 高清]', author: 'Blender', tags: ['动画'], duration: '09:56', cover: '', playUrl: PUBLIC_HLS, cat: 'all' }
     ];
     let filtered = all;
     if (cat !== 'all') filtered = filtered.filter((x) => x.cat === cat);
@@ -37,6 +37,13 @@ const mockServer = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       data: { id: 'p1', title: '开源测试流 Alpha', author: 'Mux', tags: ['测试'], duration: '10:00', description: '公开测试流', playUrl: PUBLIC_HLS }
+    }));
+    return;
+  }
+  if (u.pathname === '/api/detail/p2') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      data: { id: 'p2', title: 'Big Buck Bunny 开源测试片 [1080P 高清]', author: 'Blender', tags: ['动画'], duration: '09:56', description: '第二线路样本', playUrl: PUBLIC_HLS }
     }));
     return;
   }
@@ -72,6 +79,14 @@ try {
           categories: [{ id: 'all', name: '全部' }, { id: 'featured', name: '精选' }],
           mapping: { itemsPath: 'data.items', totalPath: 'data.total', pagesPath: 'data.pages', detailPath: 'data' },
           cacheTtlSec: 60
+        },
+        {
+          id: 'open-agg',
+          name: '多源聚合测试',
+          adapter: 'aggregate',
+          sources: ['open-static', 'open-api'],
+          categories: [{ id: 'all', name: '全部', query: '' }, { id: 'bunny', name: 'Bunny专题', query: 'Big Buck Bunny' }],
+          cacheTtlSec: 60
         }
       ]
     })
@@ -79,7 +94,7 @@ try {
 
   // 1. 多数据源列表
   const chs = manager.listChannels();
-  assert.equal(chs.length, 2, '应加载 2 个自定义频道');
+  assert.equal(chs.length, 3, '应加载 3 个自定义频道（含 1 个聚合频道）');
 
   // 2. static-json 适配器：分类、搜索、分页、详情、播放
   const st = manager.getChannel('open-static');
@@ -109,13 +124,29 @@ try {
   const ssrfRes = await manager.proxyMedia(st, 'http://127.0.0.1:8787/api/', 'https://hg.tiantianebmy.top');
   assert.equal(ssrfRes.status, 403, '必须拦截指向内网地址的代理请求');
 
-  // 5. 健康检查聚合
+  // 5. aggregate 聚合适配器：跨源搜索、自动去重、多线路切换
+  const agg = manager.getChannel('open-agg');
+  const aggList = await agg.adapter.list({ category: 'bunny', page: 1, size: 10 });
+  assert.equal(aggList.total, 1, '两个源的同名视频（含 [1080P 高清] 后缀）应自动去重合并为 1 条');
+  assert.equal(aggList.items[0].lineCount, 2, '合并后的条目应具备 2 条线路');
+  const aggId = aggList.items[0].id;
+  const aggDet = await agg.adapter.detail(aggId);
+  assert.equal(aggDet.lines.length, 2, '详情应返回 2 条可切换线路');
+  const playLine1 = await agg.adapter.play(aggId, '1', 'open-static');
+  assert.equal(playLine1.activeSource, 'open-static');
+  assert.equal(playLine1.url, PUBLIC_HLS);
+  const playLine2 = await agg.adapter.play(aggId, '1', 'open-api');
+  assert.equal(playLine2.activeSource, 'open-api');
+  assert.equal(playLine2.url, PUBLIC_HLS);
+
+  // 6. 健康检查聚合
   const health = await manager.healthAll();
-  assert.equal(health.length, 2);
+  assert.equal(health.length, 3);
   assert.ok(health.every((h) => h.ok), '所有自定义频道健康检查应通过');
 
   console.log('[PASS] 静态 JSON 索引适配器（分类/搜索/分页/详情/播放/缓存）');
   console.log('[PASS] 公开分页 API 适配器（分类/搜索/分页/详情/播放/缓存）');
+  console.log('[PASS] 多源聚合适配器（跨源搜索/自动去重/多线路切换）');
   console.log('[PASS] 多数据源管理器、SSRF 防护与健康检查');
 } finally {
   mockServer.close();

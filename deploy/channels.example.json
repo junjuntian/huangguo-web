@@ -42,6 +42,20 @@
       "proxyCover": false,
       "proxyMedia": false,
       "cacheTtlSec": 120
+    },
+    {
+      "id": "demo-aggregate",
+      "name": "多源聚合示例",
+      "description": "演示 aggregate 适配器：跨多个已配置数据源并发搜索、标题去重、多线路切换与失败自动换源",
+      "enabled": false,
+      "adapter": "aggregate",
+      "sources": ["demo-static", "demo-api"],
+      "defaultQuery": "",
+      "categories": [
+        { "id": "all", "name": "全部", "query": "" },
+        { "id": "topic-a", "name": "专题A", "query": "关键字A" }
+      ],
+      "cacheTtlSec": 180
     }
   ]
 }

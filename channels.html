@@ -73,11 +73,12 @@ function customCardHtml(item) {
   if (item.duration) subParts.push(item.duration);
   if (!subParts.length && Array.isArray(item.tags) && item.tags.length) subParts.push(item.tags.slice(0, 2).join(' · '));
   const fav = HGStore.isFav(compositeId);
+  const lineBadge = item.lineCount > 1 ? `<span class="badge-score">${item.lineCount} 线路</span>` : '';
   const pic = item.cover
     ? `<img src="${esc(item.cover)}" loading="lazy" alt="${esc(item.title)}">`
     : '<div class="cover-empty">CH</div>';
   return `<article class="card" data-id="${esc(compositeId)}" data-name="${esc(item.title)}" data-pic="${esc(item.cover || '')}" data-remarks="${esc(subParts.join(' · '))}" data-score="">`
-    + `<div class="cover">${pic}<button class="card-fav${fav ? ' active' : ''}" type="button" title="${fav ? '取消收藏' : '加入收藏'}">${fav ? '♥' : '♡'}</button></div>`
+    + `<div class="cover">${pic}${lineBadge}<button class="card-fav${fav ? ' active' : ''}" type="button" title="${fav ? '取消收藏' : '加入收藏'}">${fav ? '♥' : '♡'}</button></div>`
     + `<div class="card-body"><h3>${esc(item.title)}</h3><p>${esc(subParts.join(' · ') || '视频')}</p></div></article>`;
 }
 

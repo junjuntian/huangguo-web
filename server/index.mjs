@@ -239,8 +239,10 @@ function isBackendPath(pathname) {
 }
 
 function rewriteCustomCover(ch, item, origin) {
-  if (!item || !item.cover || !ch.proxyCover) return item;
-  return { ...item, cover: `${origin}/api/custom/${encodeURIComponent(ch.id)}/proxy?url=${encodeURIComponent(item.cover)}` };
+  if (!item || !item.cover) return item;
+  const coverCh = item.coverChannelId ? (channelManager.getChannel(item.coverChannelId) || ch) : ch;
+  if (!coverCh.proxyCover) return item;
+  return { ...item, cover: `${origin}/api/custom/${encodeURIComponent(coverCh.id)}/proxy?url=${encodeURIComponent(item.cover)}` };
 }
 
 async function handleCustomApi(req, res, reqUrl) {
@@ -301,8 +303,10 @@ async function handleCustomApi(req, res, reqUrl) {
   if (action === 'play') {
     const itemId = reqUrl.searchParams.get('id') || decodeURIComponent(parts[2] || '');
     const ep = reqUrl.searchParams.get('ep') || '1';
-    const info = await ch.adapter.play(itemId, ep);
-    const proxy = `${origin}/api/custom/${encodeURIComponent(ch.id)}/proxy?url=${encodeURIComponent(info.url)}`;
+    const preferredSource = reqUrl.searchParams.get('source') || '';
+    const info = await ch.adapter.play(itemId, ep, preferredSource);
+    const proxyChId = info.proxyChannelId || ch.id;
+    const proxy = `${origin}/api/custom/${encodeURIComponent(proxyChId)}/proxy?url=${encodeURIComponent(info.url)}`;
     writeJson(res, 200, {
       channel: ch.id,
       id: itemId,
@@ -310,7 +314,10 @@ async function handleCustomApi(req, res, reqUrl) {
       url: info.url,
       proxy,
       preferProxy: !!info.preferProxy,
-      duration: info.duration || 0
+      duration: info.duration || 0,
+      activeSource: info.activeSource || ch.id,
+      activeSourceName: info.activeSourceName || ch.name,
+      lines: Array.isArray(info.lines) ? info.lines : []
     }, extra);
     return;
   }

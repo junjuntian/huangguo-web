@@ -5,11 +5,13 @@ import fs from 'node:fs';
 import { createMacCmsAdapter } from './adapters/maccms.mjs';
 import { createStaticJsonAdapter } from './adapters/staticJson.mjs';
 import { createPaginatedApiAdapter } from './adapters/paginatedApi.mjs';
+import { createAggregateAdapter } from './adapters/aggregate.mjs';
 
-function buildAdapter(cfg) {
+function buildAdapter(cfg, resolveChannels) {
   if (cfg.adapter === 'maccms-api') return createMacCmsAdapter(cfg);
   if (cfg.adapter === 'static-json') return createStaticJsonAdapter(cfg);
   if (cfg.adapter === 'paginated-api') return createPaginatedApiAdapter(cfg);
+  if (cfg.adapter === 'aggregate') return createAggregateAdapter(cfg, resolveChannels);
   throw new Error(`不支持的适配器类型: ${cfg.adapter}`);
 }
 
@@ -62,12 +64,14 @@ export function createChannelManager(env = process.env) {
       return;
     }
     const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.channels) ? parsed.channels : []);
-    for (const raw of list) {
-      if (!raw || raw.enabled === false) continue;
+    // 两阶段构建：先初始化基础数据源，再初始化 aggregate 聚合频道
+    const baseEntries = list.filter((raw) => raw && raw.enabled !== false && raw.adapter !== 'aggregate');
+    const aggEntries = list.filter((raw) => raw && raw.enabled !== false && raw.adapter === 'aggregate');
+    for (const raw of [...baseEntries, ...aggEntries]) {
       const id = String(raw.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
       if (!id) continue;
       try {
-        const adapter = buildAdapter(raw);
+        const adapter = buildAdapter(raw, () => next);
         next.set(id, {
           id,
           name: String(raw.name || id),

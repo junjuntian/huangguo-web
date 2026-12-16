@@ -4,7 +4,11 @@
 
 import http from 'node:http';
 import { Readable } from 'node:stream';
+import { webcrypto } from 'node:crypto';
 import worker from '../worker/index.js';
+
+// Node.js 18 默认未全局挂载 WebCrypto，显式注入以兼容 worker/index.js 中的 crypto.subtle
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 8787);

@@ -10,6 +10,9 @@
 //   DX_PLAYBACK_ENDPOINT  加密播放端点（默认 /api/playback/request）
 
 import { appendFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
+
+const cryptoApi = globalThis.crypto || webcrypto;
 
 const SITE = (process.env.SITE_URL || 'https://huangguoai.io').replace(/\/+$/, '');
 const WORKER = (process.env.WORKER_URL || '').replace(/\/+$/, '');
@@ -75,7 +78,7 @@ function dxNonce(seq) {
 }
 
 async function probeDxPlayback(videoId) {
-  const subtle = globalThis.crypto.subtle;
+  const subtle = cryptoApi.subtle;
   const enc = new TextEncoder();
   const ecdh = { name: 'ECDH', namedCurve: 'P-256' };
   const pair = await subtle.generateKey(ecdh, false, ['deriveBits']);
@@ -176,7 +179,7 @@ async function probeDxPlayback(videoId) {
 
 async function signWorkerHeaders(pathWithQuery) {
   if (!SIG_SECRET) return {};
-  const subtle = globalThis.crypto.subtle;
+  const subtle = cryptoApi.subtle;
   const win = Math.floor(Date.now() / 1000 / 300);
   const key = await subtle.importKey('raw', new TextEncoder().encode(SIG_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await subtle.sign('HMAC', key, new TextEncoder().encode(`${win}\n${pathWithQuery}`)));

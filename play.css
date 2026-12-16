@@ -22,7 +22,10 @@
 .player-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .player-actions button{border:1px solid var(--line);background:#fff;padding:9px 15px;cursor:pointer;font-size:12px}
 .player-actions button:hover:not(:disabled){background:var(--accent);border-color:var(--ink)}
+.player-actions button.active{background:var(--ink);color:#fff;border-color:var(--ink)}
 .player-actions button:disabled{opacity:.4;cursor:not-allowed}
+.codec-switch{display:inline-flex;gap:4px;align-items:center}
+.codec-switch[hidden]{display:none}
 .player-actions .ghost{font-size:12px;color:var(--muted);border:1px solid var(--line);padding:9px 15px;text-decoration:none}
 .player-status{padding:11px 18px;border-top:1px solid var(--line);color:var(--muted);font:11px "DM Mono",monospace}
 .player-status.bad{color:var(--red)}

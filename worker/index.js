@@ -630,58 +630,44 @@ function dxPacket(method, path, obj) {
 }
 async function playViaDx(id, ep, cfg) {
   const r = await dxCall('playback', cfg, dxPacket('POST', '/api/videos/' + id + '/episodes/' + ep + '/playback', {}));
-  if (r.status !== 200) return null;
-  const d = JSON.parse(r.body).data || {};
+  if (r.status !== 200) {
+    throw new Error('上游加密播放接口返回状态 ' + r.status);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(r.body);
+  } catch (e) {
+    throw new Error('上游加密播放响应非合法 JSON');
+  }
+  const d = (parsed && parsed.data) || {};
   const st = d.streams || {};
-  return { url: st.main || st.preview || '', hevc: st.hevc || '', cdn: d.cdn || {}, duration: 0 };
+  const url = st.main || st.preview || '';
+  if (!url) {
+    throw new Error('上游未返回有效播放地址（streams.main / preview 为空）');
+  }
+  return {
+    url,
+    hevc: st.hevc || '',
+    cdn: d.cdn || {},
+    duration: Number(d.duration || 0) || 0,
+    streamType: st.main ? 'main' : 'preview'
+  };
 }
 
-async function play(page, ep, cfg) {
-  const id = (String(page || '').match(/\/video\/(\d+)/) || String(page || '').match(/^(\d+)$/) || [])[1] || '';
+// 仅用于吃瓜文章或直链地址的轻量提取（旧版 /api/videos/{id}/play 已于 2026-11-09 失效并清理）
+async function playArchiveOrDirect(rawParam, ep, cfg) {
   const epNum = String(ep || '1');
+  if (/^https?:\/\/[^"'<>\s]+?\.(?:m3u8|mp4)(?:\?[^"'<>\s]*)?$/i.test(rawParam)) {
+    return { id: '', ep: epNum, stream: rawParam, declared: 0, title: '', source: 'direct', probe: null };
+  }
+  if (!/^https?:\/\//i.test(rawParam)) {
+    return { id: '', ep: epNum, stream: '', declared: 0, title: '', source: 'page', probe: null };
+  }
+  const html = await getHtml(rawParam, cfg);
   let stream = '';
-  let declared = 0;
-  let title = '';
-  let source = 'page';
-
-  if (id) {
-    const api = await getJson(cfg.site + '/api/videos/' + id + '/play?ep=' + encodeURIComponent(epNum), cfg);
-    if (api && api.data && api.data.video_url) {
-      stream = String(api.data.video_url || '');
-      declared = Number(api.data.duration) || 0;
-      title = api.data.title || '';
-      source = 'api';
-    }
-  }
-  if (!stream) {
-    const html = await getHtml(page, cfg);
-    const m = html.match(/id=["']videoInitialData["'][^>]*>([\s\S]*?)<\/script>/i);
-    if (m) {
-      try {
-        const d = JSON.parse(m[1]);
-        stream = (d.epPlaySrcs && d.epPlaySrcs[epNum]) || d.videoSrc || '';
-        if (!declared) declared = Number(d.duration) || 0;
-      } catch (e) {}
-    }
-    if (!stream) {
-      const mm = html.match(/https?:\/\/[^"'<>\s]+?\.(?:m3u8|mp4)(?:\?[^"'<>\s]*)?/i);
-      if (mm) stream = mm[0];
-    }
-  }
-  stream = String(stream).replace(/\\u0026/g, '&').replace(/\\\//g, '/');
-
-  let probe = null;
-  let incomplete = false;
-  if (stream && /\.m3u8/i.test(stream)) {
-    try {
-      const r = await fetch(stream, { headers: { 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' } });
-      if (r.ok) {
-        probe = m3u8Info(await r.text());
-        if (declared && probe.duration && probe.duration < declared * 0.8) incomplete = true;
-      }
-    } catch (e) {}
-  }
-  return { id, ep: epNum, stream, declared, title, source, probe, incomplete };
+  const vm = html.match(/<video[^>]+src="(https?:\/\/[^"]+)"/i) || html.match(/(https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?)/i);
+  if (vm) stream = String(vm[1]).replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+  return { id: '', ep: epNum, stream, declared: 0, title: '', source: 'page', probe: null };
 }
 
 async function handle(request, env) {
@@ -740,36 +726,50 @@ async function handle(request, env) {
     if (p === '/play') {
       const rawParam = decodeURIComponent(url.searchParams.get('url') || '');
       const epParam = url.searchParams.get('ep') || '1';
+      if (!rawParam) {
+        return json({ error: '缺少 url 参数', code: 'play:missing_url' }, 400, cors);
+      }
       const idMatch = (String(rawParam).match(/\/video\/(\d+)/) || String(rawParam).match(/^(\d+)$/) || [])[1] || '';
       if (idMatch) {
         try {
           const dx = await playViaDx(idMatch, epParam, cfg);
-          if (dx && dx.url) {
-            let probe = null;
-            try {
-              const hdr = { 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' };
-              if (dx.cdn && dx.cdn.authKey) hdr[dx.cdn.authKey] = dx.cdn.authValue || '';
-              const pr = await fetch(dx.url, { headers: hdr });
-              if (pr.ok) probe = m3u8Info(await pr.text());
-            } catch (e) {}
-            return json({
-              url: dx.url,
-              proxy: origin + '/raw?url=' + encodeURIComponent(dx.url),
-              preferDirect: true,
-              id: idMatch,
-              ep: epParam,
-              hevc: dx.hevc || '',
-              source: 'dx150',
-              declaredDuration: probe ? probe.duration : 0,
-              workerProbe: probe
-            }, 200, cors);
-          }
-        } catch (e) {}
+          let probe = null;
+          try {
+            const hdr = { 'User-Agent': cfg.ua, 'Referer': cfg.site + '/' };
+            if (dx.cdn && dx.cdn.authKey) hdr[dx.cdn.authKey] = dx.cdn.authValue || '';
+            const pr = await fetch(dx.url, { headers: hdr });
+            if (pr.ok) probe = m3u8Info(await pr.text());
+          } catch (e) {}
+          return json({
+            url: dx.url,
+            proxy: origin + '/raw?url=' + encodeURIComponent(dx.url),
+            preferDirect: true,
+            id: idMatch,
+            ep: epParam,
+            hevc: dx.hevc || '',
+            hevcProxy: dx.hevc ? origin + '/raw?url=' + encodeURIComponent(dx.hevc) : '',
+            streamType: dx.streamType,
+            source: 'dx150',
+            declaredDuration: dx.duration || (probe ? probe.duration : 0),
+            workerProbe: probe
+          }, 200, cors);
+        } catch (e) {
+          return json({
+            error: String((e && e.message) || e),
+            code: 'play:dx_failed',
+            id: idMatch,
+            ep: epParam,
+            source: 'dx150'
+          }, 502, cors);
+        }
       }
-      const info = await play(rawParam, epParam, cfg);
+      const info = await playArchiveOrDirect(rawParam, epParam, cfg);
+      if (!info.stream) {
+        return json({ error: '未能从目标页面提取到有效播放地址', code: 'play:not_found', ep: epParam, source: info.source }, 404, cors);
+      }
       return json({
         url: info.stream,
-        proxy: info.stream ? origin + '/raw?url=' + encodeURIComponent(info.stream) : '',
+        proxy: origin + '/raw?url=' + encodeURIComponent(info.stream),
         preferDirect: true,
         id: info.id,
         ep: info.ep,

@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>播放 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261216a">
-<link rel="stylesheet" href="play.css?v=20261216a">
+<link rel="stylesheet" href="style.css?v=20261216b">
+<link rel="stylesheet" href="play.css?v=20261216b">
 </head>
 <body class="play-body">
 <header class="topbar">
@@ -41,6 +41,10 @@
     <div class="player-bar">
       <div class="player-title" id="player-title">加载中…</div>
       <div class="player-actions">
+        <div class="codec-switch" id="codec-switch" hidden>
+          <button id="btn-h264" type="button">H.264</button>
+          <button id="btn-hevc" type="button">HEVC</button>
+        </div>
         <button id="btn-prev" disabled>上一集</button>
         <button id="btn-next" disabled>下一集</button>
         <a id="btn-source" class="ghost" href="#" target="_blank" rel="noreferrer">原始地址 ↗</a>
@@ -74,16 +78,43 @@
 
 <footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
-<script src="config.js?v=20261216a"></script>
-<script src="app.js?v=20261216a"></script>
+<script src="config.js?v=20261216b"></script>
+<script src="app.js?v=20261216b"></script>
 <script>
 const $=s=>document.querySelector(s);
 let hlsPlayer=null;
 let DATA={id:'',ep:'1',episodes:[],list:null};
+let STREAM={h264:'',h264Proxy:'',hevc:'',hevcProxy:'',codec:'h264',source:'dx150',declaredDuration:0,resolution:'',note:''};
 
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function qs(k,d){const v=new URLSearchParams(location.search).get(k);return v===null?d:v}
 function fmtDur(s){s=Math.round(Number(s)||0);if(!s)return '-';const m=Math.floor(s/60),r=s%60;return m?m+' 分 '+r+' 秒':r+' 秒';}
+function canPlayHevc(){
+  try{
+    if(window.MediaSource&&typeof window.MediaSource.isTypeSupported==='function'){
+      if(window.MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"')||window.MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"'))return true;
+    }
+    const v=document.createElement('video');
+    return !!(v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')||v.canPlayType('application/vnd.apple.mpegurl; codecs="hvc1.1.6.L93.B0"'));
+  }catch(e){return false}
+}
+function renderStreamStatus(){
+  const parts=['数据源 '+(STREAM.source==='dx150'?'加密接口':STREAM.source)];
+  parts.push('编码 '+(STREAM.codec==='hevc'?'HEVC (H.265)':'H.264'));
+  if(STREAM.resolution)parts.push('分辨率 '+STREAM.resolution);
+  if(STREAM.declaredDuration)parts.push('本集 '+fmtDur(STREAM.declaredDuration));
+  if(STREAM.note)parts.push(STREAM.note);
+  setPlayerStatus(parts.join(' · '));
+}
+function updateCodecButtons(){
+  const wrap=$('#codec-switch'),b264=$('#btn-h264'),bhevc=$('#btn-hevc');
+  if(!wrap||!b264||!bhevc)return;
+  const hasHevc=!!(STREAM.hevc&&STREAM.hevc!==STREAM.h264);
+  wrap.hidden=!hasHevc;
+  b264.classList.toggle('active',STREAM.codec==='h264');
+  bhevc.classList.toggle('active',STREAM.codec==='hevc');
+  bhevc.title=canPlayHevc()?'切换到 HEVC (H.265) 流':'当前浏览器可能不支持 HEVC，播放失败将自动回退 H.264';
+}
 
 function destroyPlayer(){if(hlsPlayer){try{hlsPlayer.destroy()}catch(e){}hlsPlayer=null}}
 function setPlayerStatus(t,cls){const el=$('#player-status');el.textContent=t||'';el.className='player-status'+(cls?' '+cls:'')}
@@ -122,7 +153,14 @@ function bindControls(){
   video.addEventListener('timeupdate',paint);
   video.addEventListener('durationchange',paint);
   video.addEventListener('progress',paint);
-  video.addEventListener('loadedmetadata',paint);
+  function syncResolution(){
+    if(video.videoWidth&&video.videoHeight){
+      STREAM.resolution=video.videoWidth+'×'+video.videoHeight;
+      renderStreamStatus();
+    }
+  }
+  video.addEventListener('loadedmetadata',()=>{ paint(); syncResolution(); });
+  video.addEventListener('resize',syncResolution);
   video.addEventListener('play',paint);
   video.addEventListener('pause',paint);
 
@@ -171,14 +209,34 @@ function bindControls(){
   window.__hgPaint = paint;
 }
 
-async function playStream(direct, fallback, triedFallback){
+async function playStream(direct, fallback, triedFallback, resumeAt){
   const video=$('#video');
   destroyPlayer();
   await loadHlsLib();
   $('#player-loading').style.display='none';
+  function fallbackFromHevc(reason){
+    if(STREAM.codec==='hevc'&&STREAM.h264){
+      const pos=isFinite(video.currentTime)&&video.currentTime>0?video.currentTime:(resumeAt||0);
+      STREAM.codec='h264';
+      STREAM.resolution='';
+      STREAM.note='HEVC 不兼容，已自动切回 H.264';
+      updateCodecButtons();
+      $('#btn-source').href=STREAM.h264;
+      renderStreamStatus();
+      playStream(STREAM.h264, STREAM.h264Proxy || null, false, pos);
+      return true;
+    }
+    setPlayerStatus('播放失败：'+(reason||'未知错误'),'bad');
+    return false;
+  }
   if(!window.Hls||!window.Hls.isSupported()){
     if(video.canPlayType('application/vnd.apple.mpegurl')){
-      video.src=direct;setPlayerStatus('原生 HLS 播放');
+      video.src=direct;
+      if(resumeAt>0){
+        const seekOnce=()=>{ try{video.currentTime=resumeAt;}catch(e){} video.removeEventListener('loadedmetadata',seekOnce); };
+        video.addEventListener('loadedmetadata',seekOnce);
+      }
+      renderStreamStatus();
     }else{
       setPlayerStatus('当前浏览器不支持 HLS 播放','bad');
     }
@@ -189,21 +247,50 @@ async function playStream(direct, fallback, triedFallback){
   hlsPlayer.attachMedia(video);
   // hls 解析出时长后立刻刷新控制条，否则首帧前时间条一直是 00:00
   hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED,function(){
-    const v=$('#video'); if(v){ try{v.play().catch(()=>{});}catch(e){} }
+    const v=$('#video');
+    if(v){
+      if(resumeAt>0){ try{v.currentTime=resumeAt;}catch(e){} }
+      try{v.play().catch(()=>{});}catch(e){}
+    }
     if(window.__hgPaint) window.__hgPaint();
   });
   hlsPlayer.on(window.Hls.Events.ERROR,function(_e,data){
     if(!data||!data.fatal)return;
-    // 直连失败（CORS/签名/网络）→ 自动回退到 Worker 代理，只回退一次
-    if(!triedFallback&&fallback&&fallback!==direct){
-      setPlayerStatus('直连失败，改用代理重试…');
+    // HEVC 解码失败直接回退到 H.264，避免无意义代理重试
+    if(STREAM.codec==='hevc'&&data.type===window.Hls.ErrorTypes.MEDIA_ERROR){
       destroyPlayer();
-      playStream(fallback,null,true);
+      fallbackFromHevc(data.details);
       return;
     }
-    setPlayerStatus('播放失败：'+(data.details||'未知错误'),'bad');
+    // 直连失败（CORS/签名/网络）→ 自动回退到后端代理，只回退一次
+    if(!triedFallback&&fallback&&fallback!==direct){
+      STREAM.note='直连失败，改用代理重试…';
+      renderStreamStatus();
+      const pos=isFinite(video.currentTime)&&video.currentTime>0?video.currentTime:(resumeAt||0);
+      destroyPlayer();
+      playStream(fallback,null,true,pos);
+      return;
+    }
     destroyPlayer();
+    fallbackFromHevc(data.details);
   });
+}
+
+function switchCodec(codec){
+  if(codec===STREAM.codec)return;
+  if(codec==='hevc'&&!STREAM.hevc)return;
+  if(codec==='h264'&&!STREAM.h264)return;
+  const video=$('#video');
+  const pos=(video&&isFinite(video.currentTime)&&video.currentTime>0)?video.currentTime:0;
+  STREAM.codec=codec;
+  STREAM.resolution='';
+  STREAM.note='';
+  updateCodecButtons();
+  const target=codec==='hevc'?STREAM.hevc:STREAM.h264;
+  const proxy=codec==='hevc'?STREAM.hevcProxy:STREAM.h264Proxy;
+  $('#btn-source').href=target;
+  renderStreamStatus();
+  playStream(target, proxy || null, false, pos);
 }
 
 function markActive(ep){
@@ -221,17 +308,28 @@ async function loadEpisode(ep,push){
   setWarn('');
   $('#player-loading').style.display='';
   try{
-    // 播放地址只能经 Worker 取：源站加密端点拦截了 github.io 的 Origin
+    // 播放地址经自有后端代理：源站加密端点拦截跨站 Origin
     const d=await getPlay(DATA.id, DATA.ep);
     if(!d.url)throw Error('未取到播放地址');
-    $('#btn-source').href=d.url;
-    const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')];
-    if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
-    setPlayerStatus(parts.join(' · '));
-    playStream(d.url, d.proxy || null, false);
+    STREAM={
+      h264:d.url,
+      h264Proxy:d.proxy||'',
+      hevc:d.hevc||'',
+      hevcProxy:d.hevcProxy||'',
+      codec:'h264',
+      source:d.source||'dx150',
+      declaredDuration:d.declaredDuration||0,
+      resolution:'',
+      note:''
+    };
+    updateCodecButtons();
+    $('#btn-source').href=STREAM.h264;
+    renderStreamStatus();
+    playStream(STREAM.h264, STREAM.h264Proxy || null, false, 0);
   }catch(e){
-    setPlayerStatus('播放地址解析失败，请换一集重试','bad');
-    $('#player-loading').textContent='解析失败';
+    const reason=String((e&&e.message)||e||'未知错误');
+    setPlayerStatus('播放地址解析失败：'+reason,'bad');
+    $('#player-loading').textContent='解析失败：'+reason;
   }
 }
 
@@ -273,6 +371,8 @@ async function init(){
     $('#episodes').querySelectorAll('button').forEach(b=>b.onclick=()=>loadEpisode(b.dataset.ep,true));
     $('#btn-prev').onclick=()=>step(-1);
     $('#btn-next').onclick=()=>step(1);
+    $('#btn-h264').onclick=()=>switchCodec('h264');
+    $('#btn-hevc').onclick=()=>switchCodec('hevc');
     document.addEventListener('keydown',e=>{
       if(e.target.tagName==='INPUT')return;
       if(e.key==='ArrowLeft')step(-1);

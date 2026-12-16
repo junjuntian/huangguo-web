@@ -496,15 +496,26 @@ function dxPacket(method, path, obj) {
   return { method, path, body: dxB64(bytes), content_type: obj === undefined ? '' : 'application/json', visitor_id: '' };
 }
 
-// 取播放地址：源站加密端点对非源站 Origin 返回 403，因此经 Worker 代理
+// 取播放地址：源站加密端点对非源站 Origin 返回 403，因此经自有后端代理
 async function getPlay(id, ep) {
   const path = '/play?url=' + encodeURIComponent(SITE + '/video/' + id + '/') + '&ep=' + ep;
   const sig = await signHeaders('/api' + path);
   const r = await fetch(WORKER + '/api' + path, { headers: Object.assign({ 'Accept': 'application/json, text/plain, */*' }, sig) });
-  if (!r.ok) throw Error('play HTTP ' + r.status);
-  const d = await r.json();
-  if (!d || !d.url) throw Error('无播放地址');
-  return { url: d.url, proxy: d.proxy || '', hevc: d.hevc || '', source: d.source || 'worker', declaredDuration: d.declaredDuration || 0 };
+  let d = null;
+  try { d = await r.json(); } catch (e) {}
+  if (!r.ok) {
+    const detail = (d && d.error) ? d.error : ('HTTP ' + r.status);
+    throw Error(detail);
+  }
+  if (!d || !d.url) throw Error((d && d.error) || '上游未返回有效播放地址');
+  return {
+    url: d.url,
+    proxy: d.proxy || '',
+    hevc: d.hevc || '',
+    hevcProxy: d.hevcProxy || '',
+    source: d.source || 'dx150',
+    declaredDuration: d.declaredDuration || 0
+  };
 }
 
 // 页面就绪即开始监听新卡片并解封面

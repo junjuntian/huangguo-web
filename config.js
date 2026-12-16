@@ -4,8 +4,8 @@ window.HG_CONFIG = {
   // 上游源站地址
   site: 'https://huangguoai.io',
 
-  // 播放解析 Worker 地址（部署完你自己的 Cloudflare Worker 后，替换为你的 *.workers.dev 地址）
-  worker: 'https://huangguo-parser.13681235735.workers.dev',
+  // 播放解析后端地址（VPS 同源地址；如改用 Cloudflare Worker 可替换为 *.workers.dev）
+  worker: 'https://hg.tiantianebmy.top',
 
   // 列表每页条数
   pageSize: 50,

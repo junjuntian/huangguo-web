@@ -1,0 +1,19 @@
+[Unit]
+Description=Huangguo Web Node Backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/huangguo-web
+EnvironmentFile=-/etc/huangguo-web.env
+ExecStart=/usr/bin/node /opt/huangguo-web/server/index.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

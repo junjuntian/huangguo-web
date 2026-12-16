@@ -47,7 +47,28 @@
   ```
 - 自动定时任务：`.github/workflows/health-check.yml` 每天北京时间 08:00 自动运行一次，也支持在 GitHub Actions 页面手动触发。失败时会自动分类输出原因（DNS/超时、WAF 拦截、加密协议变更、JSON 字段变更）。
 
-## 3. 上游社区跟踪清单
+## 4. VPS 自建部署（方案 B：`hg` / `hg.tiantianebmy.top`）
+
+本仓库支持直接以零依赖 Node.js + Caddy 部署到自有 VPS：
+
+- **部署目录**：`/opt/huangguo-web`
+- **后端服务**：`systemd` 托管 `huangguo-web.service`，监听 `127.0.0.1:8787`，直接复用 `worker/index.js`
+- **环境变量**：`/etc/huangguo-web.env`（模板见 `deploy/huangguo-web.env.example`），修改后执行：
+  ```bash
+  sudo systemctl restart huangguo-web
+  ```
+- **HTTPS 与证书自动续签**：由 Caddy 原生 ACME 管理（`/etc/caddy/Caddyfile`，模板见 `deploy/Caddyfile`），到期前自动续签，无需额外 cron。
+- **日常拉取更新**：
+  ```bash
+  cd /opt/huangguo-web && sudo git pull && sudo systemctl restart huangguo-web
+  ```
+- **检查服务与证书状态**：
+  ```bash
+  sudo systemctl status huangguo-web caddy --no-pager
+  sudo journalctl -u caddy -n 50 --no-pager
+  ```
+
+## 5. 上游社区跟踪清单
 
 | 仓库 | 用途 | 最近核对的 HEAD |
 |---|---|---|

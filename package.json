@@ -1,0 +1,9 @@
+{
+  "name": "huangguo-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "health": "node scripts/health-check.mjs"
+  }
+}

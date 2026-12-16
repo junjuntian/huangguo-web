@@ -1,0 +1,21 @@
+hg.tiantianebmy.top {
+    encode zstd gzip
+
+    # 后端 API 与代理路径反代到本机 Node 服务
+    @backend path /api/* /media /raw /hls.js
+    handle @backend {
+        reverse_proxy 127.0.0.1:8787
+    }
+
+    # 禁止外部访问服务端源码、脚本、配置模板与隐藏目录
+    @blocked path /.git* /.github* /worker/* /server/* /scripts/* /deploy/* /docs/* /package.json /wrangler.toml
+    handle @blocked {
+        respond 404
+    }
+
+    # 前端静态页面托管
+    handle {
+        root * /opt/huangguo-web
+        file_server
+    }
+}

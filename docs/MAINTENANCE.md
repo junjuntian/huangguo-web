@@ -57,6 +57,10 @@
   ```bash
   sudo systemctl restart huangguo-web
   ```
+- **自定义多数据源频道（可选）**：
+  - 支持 `static-json`（静态 JSON 二维数组或对象数组）与 `paginated-api`（标准分页 JSON 接口）两种独立适配器；
+  - 将 `deploy/channels.example.json` 复制到 VPS `/etc/huangguo-channels.json` 并按需填写你的合法/自建数据源（在 `/etc/huangguo-web.env` 中设置 `CUSTOM_CHANNELS_FILE=/etc/huangguo-channels.json`）；
+  - 修改 `/etc/huangguo-channels.json` 后自动热加载，全站导航栏将自动出现对应独立频道按钮，并拥有独立的 `channels.html` 与 `channel-play.html` 播放页，健康检查接口为 `/api/custom/health`。
 - **HTTPS 与证书自动续签**：由 Caddy 原生 ACME 管理（`/etc/caddy/Caddyfile`，模板见 `deploy/Caddyfile`），到期前自动续签，无需额外 cron。
 - **日常拉取更新**：
   ```bash

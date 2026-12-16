@@ -444,8 +444,14 @@ function bindCards(el, callbacks) {
       if (ev.target.closest('.card-fav') || ev.target.closest('.card-del')) return;
       const id = c.dataset.id;
       const ep = c.dataset.ep || '1';
-      if (/^topic_/.test(id)) location.href = 'topics.html?slug=' + encodeURIComponent(id.replace('topic_', ''));
-      else location.href = 'play.html?id=' + encodeURIComponent(id) + '&ep=' + encodeURIComponent(ep);
+      if (/^custom:([^:]+):(.+)$/.test(id)) {
+        const m = id.match(/^custom:([^:]+):(.+)$/);
+        location.href = 'channel-play.html?ch=' + encodeURIComponent(m[1]) + '&id=' + encodeURIComponent(m[2]) + '&ep=' + encodeURIComponent(ep);
+      } else if (/^topic_/.test(id)) {
+        location.href = 'topics.html?slug=' + encodeURIComponent(id.replace('topic_', ''));
+      } else {
+        location.href = 'play.html?id=' + encodeURIComponent(id) + '&ep=' + encodeURIComponent(ep);
+      }
     };
     const favBtn = c.querySelector('.card-fav');
     if (favBtn) {
@@ -509,6 +515,7 @@ function bootCoverObserver() {
   if (typeof MutationObserver === 'undefined' || !document.body) return;
   document.querySelectorAll('a[data-official-link]').forEach((a) => { a.href = SITE; });
   document.querySelectorAll('[data-logout]').forEach((btn) => { btn.onclick = logout; });
+  bootCustomChannelNav();
   const scan = (node) => {
     if (!node || node.nodeType !== 1) return;
     hydrateCovers(node);
@@ -525,6 +532,31 @@ function bootCoverObserver() {
   });
   mo.observe(document.body, { childList: true, subtree: true });
   hydrateCovers(document.body);
+}
+
+// 动态加载已启用的自定义频道独立按钮（与主站导航分离）
+async function bootCustomChannelNav() {
+  const nav = document.querySelector('.nf-nav');
+  if (!nav || nav.dataset.customNavLoaded) return;
+  nav.dataset.customNavLoaded = '1';
+  try {
+    const r = await fetch('/api/custom/channels', { headers: { Accept: 'application/json' } });
+    if (!r.ok) return;
+    const d = await r.json();
+    const list = (d && Array.isArray(d.channels)) ? d.channels : [];
+    if (!list.length) return;
+    const curCh = new URLSearchParams(location.search).get('ch') || '';
+    const isChannelsPage = /\/channels\.html$/i.test(location.pathname);
+    const anchor = nav.querySelector('#nav-fav') || nav.querySelector('a[href*="view=fav"]');
+    list.forEach((ch) => {
+      const a = document.createElement('a');
+      a.href = 'channels.html?ch=' + encodeURIComponent(ch.id);
+      a.textContent = ch.name;
+      a.className = 'nav-custom-ch' + (isChannelsPage && (curCh === ch.id || (!curCh && ch === list[0])) ? ' active' : '');
+      if (anchor) nav.insertBefore(a, anchor);
+      else nav.appendChild(a);
+    });
+  } catch (e) {}
 }
 
 function chips(el, items, activeKey, onPick) {

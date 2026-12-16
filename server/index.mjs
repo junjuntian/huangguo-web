@@ -13,8 +13,10 @@ import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import crypto, { webcrypto } from 'node:crypto';
 import worker from '../worker/index.js';
+import { createChannelManager } from './channels/manager.mjs';
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
+const channelManager = createChannelManager(process.env);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -43,6 +45,8 @@ const ALLOWED_STATIC = new Map([
   ['/play.html', { file: 'play.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/ranks.html', { file: 'ranks.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/topics.html', { file: 'topics.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/channels.html', { file: 'channels.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/channel-play.html', { file: 'channel-play.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/api.html', { file: 'api.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/play.css', { file: 'play.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
@@ -234,6 +238,99 @@ function isBackendPath(pathname) {
   return pathname === '/hls.js' || pathname === '/media' || pathname === '/raw' || pathname === '/api' || pathname.startsWith('/api/');
 }
 
+function rewriteCustomCover(ch, item, origin) {
+  if (!item || !item.cover || !ch.proxyCover) return item;
+  return { ...item, cover: `${origin}/api/custom/${encodeURIComponent(ch.id)}/proxy?url=${encodeURIComponent(item.cover)}` };
+}
+
+async function handleCustomApi(req, res, reqUrl) {
+  const origin = reqUrl.origin;
+  const sub = reqUrl.pathname.slice('/api/custom'.length) || '/';
+  const extra = AUTH_ENABLED ? { 'Set-Cookie': buildSessionCookieHeader(req) } : {};
+
+  if (sub === '/channels' || sub === '/') {
+    writeJson(res, 200, { channels: channelManager.listChannels() }, extra);
+    return;
+  }
+  if (sub === '/health') {
+    const report = await channelManager.healthAll();
+    const ok = report.every((x) => x.ok);
+    writeJson(res, ok ? 200 : 502, { ok, channels: report }, extra);
+    return;
+  }
+
+  const parts = sub.split('/').filter(Boolean);
+  const channelId = decodeURIComponent(parts[0] || '');
+  const action = parts[1] || '';
+  const ch = channelManager.getChannel(channelId);
+  if (!ch) {
+    writeJson(res, 404, { error: '频道不存在或未启用' }, extra);
+    return;
+  }
+
+  if (action === 'categories') {
+    const categories = await ch.adapter.getCategories();
+    writeJson(res, 200, { channel: ch.id, name: ch.name, categories }, extra);
+    return;
+  }
+
+  if (action === 'list') {
+    const category = reqUrl.searchParams.get('category') || 'all';
+    const q = reqUrl.searchParams.get('q') || '';
+    const page = Number(reqUrl.searchParams.get('page') || 1) || 1;
+    const size = Number(reqUrl.searchParams.get('size') || 36) || 36;
+    const data = await ch.adapter.list({ category, q, page, size });
+    data.items = (data.items || []).map((it) => rewriteCustomCover(ch, it, origin));
+    writeJson(res, 200, { channel: ch.id, name: ch.name, ...data }, extra);
+    return;
+  }
+
+  if (action === 'detail') {
+    const itemId = decodeURIComponent(parts.slice(2).join('/') || reqUrl.searchParams.get('id') || '');
+    const det = await ch.adapter.detail(itemId);
+    if (!det) {
+      writeJson(res, 404, { error: '未找到该条内容' }, extra);
+      return;
+    }
+    const out = rewriteCustomCover(ch, det, origin);
+    if (Array.isArray(out.related)) out.related = out.related.map((it) => rewriteCustomCover(ch, it, origin));
+    writeJson(res, 200, { channel: ch.id, channelName: ch.name, data: out }, extra);
+    return;
+  }
+
+  if (action === 'play') {
+    const itemId = reqUrl.searchParams.get('id') || decodeURIComponent(parts[2] || '');
+    const ep = reqUrl.searchParams.get('ep') || '1';
+    const info = await ch.adapter.play(itemId, ep);
+    const proxy = `${origin}/api/custom/${encodeURIComponent(ch.id)}/proxy?url=${encodeURIComponent(info.url)}`;
+    writeJson(res, 200, {
+      channel: ch.id,
+      id: itemId,
+      ep,
+      url: info.url,
+      proxy,
+      preferProxy: !!info.preferProxy,
+      duration: info.duration || 0
+    }, extra);
+    return;
+  }
+
+  if (action === 'proxy') {
+    const target = reqUrl.searchParams.get('url') || '';
+    const proxied = await channelManager.proxyMedia(ch, target, origin);
+    res.writeHead(proxied.status, {
+      ...BASE_SECURITY_HEADERS,
+      'Content-Type': proxied.contentType,
+      'Cache-Control': proxied.cache || 'no-store',
+      'Content-Length': proxied.body.length
+    });
+    res.end(proxied.body);
+    return;
+  }
+
+  writeJson(res, 404, { error: '未知的自定义频道接口' }, extra);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(buildRequestUrl(req));
@@ -318,7 +415,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 3. 后端业务接口（复用 worker/index.js）
+    // 3. 自定义多源频道接口（/api/custom/*）
+    if (pathname === '/api/custom' || pathname.startsWith('/api/custom/')) {
+      await handleCustomApi(req, res, reqUrl);
+      return;
+    }
+
+    // 4. 后端主业务接口（复用 worker/index.js）
     if (isBackendPath(pathname)) {
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) {

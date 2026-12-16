@@ -1,0 +1,47 @@
+{
+  "channels": [
+    {
+      "id": "demo-static",
+      "name": "示例静态索引",
+      "description": "演示 static-json 适配器（公开授权测试流），可直接替换为你的私有静态 JSON 索引",
+      "enabled": false,
+      "adapter": "static-json",
+      "indexUrl": "https://example.com/search-index.json",
+      "mediaBase": "https://cdn.example.com/videos",
+      "coverTemplate": "{mediaBase}/{id}/cover.jpg",
+      "playTemplate": "{mediaBase}/{id}/index.m3u8",
+      "referer": "https://example.com/",
+      "allowedMediaHosts": ["cdn.example.com"],
+      "proxyCover": true,
+      "proxyMedia": true,
+      "cacheTtlSec": 1800
+    },
+    {
+      "id": "demo-api",
+      "name": "示例分页API",
+      "description": "演示 paginated-api 适配器，适用于标准公开或自建分页 JSON 接口",
+      "enabled": false,
+      "adapter": "paginated-api",
+      "listUrlTemplate": "https://api.example.com/videos?category={category}&page={page}&size={size}",
+      "searchUrlTemplate": "https://api.example.com/search?q={q}&page={page}&size={size}",
+      "detailUrlTemplate": "https://api.example.com/videos/{id}",
+      "categories": [
+        { "id": "all", "name": "全部" },
+        { "id": "featured", "name": "精选" }
+      ],
+      "mapping": {
+        "itemsPath": "data.items",
+        "totalPath": "data.total",
+        "pagesPath": "data.pages",
+        "detailPath": "data",
+        "idField": "id",
+        "titleField": "title",
+        "coverField": "cover",
+        "playUrlField": "playUrl"
+      },
+      "proxyCover": false,
+      "proxyMedia": false,
+      "cacheTtlSec": 120
+    }
+  ]
+}

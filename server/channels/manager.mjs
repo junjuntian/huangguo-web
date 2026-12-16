@@ -1,0 +1,165 @@
+// 自定义多数据源频道管理器
+// 仅从环境变量 CUSTOM_CHANNELS_FILE 或 CUSTOM_CHANNELS_JSON 加载配置，代码库零硬编码第三方站点。
+
+import fs from 'node:fs';
+import { createStaticJsonAdapter } from './adapters/staticJson.mjs';
+import { createPaginatedApiAdapter } from './adapters/paginatedApi.mjs';
+
+function buildAdapter(cfg) {
+  if (cfg.adapter === 'static-json') return createStaticJsonAdapter(cfg);
+  if (cfg.adapter === 'paginated-api') return createPaginatedApiAdapter(cfg);
+  throw new Error(`不支持的适配器类型: ${cfg.adapter}`);
+}
+
+export function createChannelManager(env = process.env) {
+  let lastMtimeMs = -1;
+  let lastJsonStr = '';
+  let channels = new Map();
+
+  function loadConfigs() {
+    const filePath = (env.CUSTOM_CHANNELS_FILE || '').trim();
+    const rawJson = (env.CUSTOM_CHANNELS_JSON || '').trim();
+
+    if (filePath) {
+      try {
+        const stat = fs.statSync(filePath);
+        if (stat.mtimeMs === lastMtimeMs) return channels;
+        const content = fs.readFileSync(filePath, 'utf8');
+        rebuild(content);
+        lastMtimeMs = stat.mtimeMs;
+        return channels;
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          channels = new Map();
+          lastMtimeMs = -1;
+          return channels;
+        }
+        console.error('[channels] 读取 CUSTOM_CHANNELS_FILE 失败:', err.message);
+        return channels;
+      }
+    }
+
+    if (rawJson !== lastJsonStr) {
+      rebuild(rawJson);
+      lastJsonStr = rawJson;
+    }
+    return channels;
+  }
+
+  function rebuild(jsonText) {
+    const next = new Map();
+    if (!jsonText) {
+      channels = next;
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (err) {
+      console.error('[channels] 频道配置 JSON 解析失败:', err.message);
+      return;
+    }
+    const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.channels) ? parsed.channels : []);
+    for (const raw of list) {
+      if (!raw || raw.enabled === false) continue;
+      const id = String(raw.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!id) continue;
+      try {
+        const adapter = buildAdapter(raw);
+        next.set(id, {
+          id,
+          name: String(raw.name || id),
+          description: String(raw.description || ''),
+          adapterType: raw.adapter,
+          referer: String(raw.referer || ''),
+          proxyMedia: !!raw.proxyMedia,
+          proxyCover: !!raw.proxyCover,
+          allowedMediaHosts: Array.isArray(raw.allowedMediaHosts) ? raw.allowedMediaHosts.map((h) => String(h).toLowerCase()) : [],
+          userAgent: String(raw.userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36'),
+          adapter
+        });
+      } catch (err) {
+        console.error(`[channels] 初始化频道 ${id} 失败:`, err.message);
+      }
+    }
+    channels = next;
+  }
+
+  function listChannels() {
+    loadConfigs();
+    return Array.from(channels.values()).map((c) => ({
+      id: c.id,
+      name: c.name,
+      description: c.description,
+      adapter: c.adapterType,
+      proxyMedia: c.proxyMedia,
+      proxyCover: c.proxyCover
+    }));
+  }
+
+  function getChannel(id) {
+    loadConfigs();
+    return channels.get(String(id || '')) || null;
+  }
+
+  function isAllowedProxyTarget(ch, targetUrl) {
+    let u;
+    try { u = new URL(targetUrl); } catch { return false; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    // 禁止 SSRF 指向本机或内网地址
+    const host = u.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\./.test(host)) {
+      return false;
+    }
+    if (ch.allowedMediaHosts.length > 0) {
+      return ch.allowedMediaHosts.some((h) => host === h || host.endsWith('.' + h));
+    }
+    return true;
+  }
+
+  async function proxyMedia(ch, targetUrl, origin) {
+    if (!isAllowedProxyTarget(ch, targetUrl)) {
+      return { status: 403, contentType: 'application/json', body: Buffer.from(JSON.stringify({ error: 'Proxy host not allowed' })) };
+    }
+    const headers = { 'User-Agent': ch.userAgent };
+    if (ch.referer) headers.Referer = ch.referer;
+    const r = await fetch(targetUrl, { headers });
+    const ct = r.headers.get('content-type') || 'application/octet-stream';
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (!r.ok) return { status: r.status, contentType: ct, body: buf };
+
+    // m3u8 自动重写分片与密钥 URI 走同频道代理，确保 Referer 透传
+    if (buf.subarray(0, 7).toString('utf8') === '#EXTM3U') {
+      const base = new URL(targetUrl);
+      const rw = (href) => {
+        const abs = new URL(href, base).href;
+        return `${origin}/api/custom/${encodeURIComponent(ch.id)}/proxy?url=${encodeURIComponent(abs)}`;
+      };
+      const rewritten = buf.toString('utf8').split('\n').map((line) => {
+        const t = line.trim();
+        if (!t) return line;
+        if (t.startsWith('#')) return line.replace(/URI="([^"]+)"/gi, (_, p1) => `URI="${rw(p1)}"`);
+        return rw(t);
+      }).join('\n');
+      return { status: 200, contentType: 'application/vnd.apple.mpegurl', cache: 'no-store', body: Buffer.from(rewritten, 'utf8') };
+    }
+
+    return { status: 200, contentType: ct, cache: 'public, max-age=3600', body: buf };
+  }
+
+  async function healthAll() {
+    loadConfigs();
+    const out = [];
+    for (const ch of channels.values()) {
+      try {
+        const res = await ch.adapter.health();
+        out.push({ id: ch.id, name: ch.name, adapter: ch.adapterType, ...res });
+      } catch (err) {
+        out.push({ id: ch.id, name: ch.name, adapter: ch.adapterType, ok: false, latencyMs: 0, count: 0, detail: String(err?.message || err) });
+      }
+    }
+    return out;
+  }
+
+  return { listChannels, getChannel, proxyMedia, healthAll };
+}

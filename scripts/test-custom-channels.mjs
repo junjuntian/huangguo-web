@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+// 自定义多数据源频道框架自动化测试（使用自有模拟接口 + Mux 公开授权 HLS 测试流）
+
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createChannelManager } from '../server/channels/manager.mjs';
+
+const PUBLIC_HLS = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
+
+const mockServer = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://127.0.0.1');
+  if (u.pathname === '/static-index.json') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    // 二维数组格式：[id, title, author, tags, duration, description]
+    res.end(JSON.stringify([
+      ['bbb01', 'Big Buck Bunny 开源测试片', 'Blender', ['动画', '4K测试'], '09:56', '开源电影测试样本'],
+      ['sintel02', 'Sintel 奇幻短片', 'Blender', ['动画', '奇幻'], '14:48', '公开授权短片'],
+      ['tos03', 'Tears of Steel 科幻测试', 'Blender', ['科幻', '4K测试'], '12:14', '视觉特效测试片']
+    ]));
+    return;
+  }
+  if (u.pathname === '/api/list') {
+    const q = (u.searchParams.get('q') || '').toLowerCase();
+    const cat = u.searchParams.get('category') || 'all';
+    const all = [
+      { id: 'p1', title: '开源测试流 Alpha', author: 'Mux', tags: ['测试'], duration: '10:00', cover: '', playUrl: PUBLIC_HLS, cat: 'featured' },
+      { id: 'p2', title: '开源测试流 Beta', author: 'Mux', tags: ['演示'], duration: '05:30', cover: '', playUrl: PUBLIC_HLS, cat: 'all' }
+    ];
+    let filtered = all;
+    if (cat !== 'all') filtered = filtered.filter((x) => x.cat === cat);
+    if (q) filtered = filtered.filter((x) => x.title.toLowerCase().includes(q));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: { items: filtered, total: filtered.length, pages: 1 } }));
+    return;
+  }
+  if (u.pathname === '/api/detail/p1') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      data: { id: 'p1', title: '开源测试流 Alpha', author: 'Mux', tags: ['测试'], duration: '10:00', description: '公开测试流', playUrl: PUBLIC_HLS }
+    }));
+    return;
+  }
+  res.writeHead(404);
+  res.end('not found');
+});
+
+await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+const port = mockServer.address().port;
+const base = `http://127.0.0.1:${port}`;
+
+try {
+  const manager = createChannelManager({
+    CUSTOM_CHANNELS_JSON: JSON.stringify({
+      channels: [
+        {
+          id: 'open-static',
+          name: '静态索引测试',
+          adapter: 'static-json',
+          indexUrl: `${base}/static-index.json`,
+          mediaBase: 'https://test-streams.mux.dev',
+          playTemplate: PUBLIC_HLS,
+          coverTemplate: 'https://via.placeholder.com/300x450',
+          cacheTtlSec: 300
+        },
+        {
+          id: 'open-api',
+          name: '分页API测试',
+          adapter: 'paginated-api',
+          listUrlTemplate: `${base}/api/list?category={category}&q={q}&page={page}&size={size}`,
+          searchUrlTemplate: `${base}/api/list?category={category}&q={q}&page={page}&size={size}`,
+          detailUrlTemplate: `${base}/api/detail/{id}`,
+          categories: [{ id: 'all', name: '全部' }, { id: 'featured', name: '精选' }],
+          mapping: { itemsPath: 'data.items', totalPath: 'data.total', pagesPath: 'data.pages', detailPath: 'data' },
+          cacheTtlSec: 60
+        }
+      ]
+    })
+  });
+
+  // 1. 多数据源列表
+  const chs = manager.listChannels();
+  assert.equal(chs.length, 2, '应加载 2 个自定义频道');
+
+  // 2. static-json 适配器：分类、搜索、分页、详情、播放
+  const st = manager.getChannel('open-static');
+  const stCats = await st.adapter.getCategories();
+  assert.ok(stCats.some((c) => c.id === '动画'), '应自动提取标签分类');
+  const stSearch = await st.adapter.list({ q: '科幻', page: 1, size: 10 });
+  assert.equal(stSearch.total, 1);
+  assert.equal(stSearch.items[0].id, 'tos03');
+  const stPaged = await st.adapter.list({ page: 2, size: 2 });
+  assert.equal(stPaged.items.length, 1);
+  assert.equal(stPaged.pagecount, 2);
+  const stDet = await st.adapter.detail('bbb01');
+  assert.equal(stDet.title, 'Big Buck Bunny 开源测试片');
+  assert.ok(stDet.related.length >= 1, '应生成相关推荐');
+  const stPlay = await st.adapter.play('bbb01');
+  assert.equal(stPlay.url, PUBLIC_HLS);
+
+  // 3. paginated-api 适配器：分类、搜索、详情、播放
+  const apiCh = manager.getChannel('open-api');
+  const apiList = await apiCh.adapter.list({ category: 'featured', page: 1, size: 10 });
+  assert.equal(apiList.total, 1);
+  assert.equal(apiList.items[0].id, 'p1');
+  const apiPlay = await apiCh.adapter.play('p1');
+  assert.equal(apiPlay.url, PUBLIC_HLS);
+
+  // 4. SSRF 防护校验
+  const ssrfRes = await manager.proxyMedia(st, 'http://127.0.0.1:8787/api/', 'https://hg.tiantianebmy.top');
+  assert.equal(ssrfRes.status, 403, '必须拦截指向内网地址的代理请求');
+
+  // 5. 健康检查聚合
+  const health = await manager.healthAll();
+  assert.equal(health.length, 2);
+  assert.ok(health.every((h) => h.ok), '所有自定义频道健康检查应通过');
+
+  console.log('[PASS] 静态 JSON 索引适配器（分类/搜索/分页/详情/播放/缓存）');
+  console.log('[PASS] 公开分页 API 适配器（分类/搜索/分页/详情/播放/缓存）');
+  console.log('[PASS] 多数据源管理器、SSRF 防护与健康检查');
+} finally {
+  mockServer.close();
+}

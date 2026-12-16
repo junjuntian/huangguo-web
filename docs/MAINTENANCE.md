@@ -85,3 +85,15 @@
 git ls-remote git@github-codex:DRDRDRRDDRDR/huangguo-web.git HEAD
 git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
 ```
+
+### MacCMS 分页频道
+
+在 CUSTOM_CHANNELS_FILE 的 channels 数组中添加如下配置，替换示例域名。媒体白名单应包含封面、播放清单、分片和密钥实际使用的域名。代理会逐跳检查重定向。不要将生产配置提交到 Git。
+
+```json
+{"id":"demo-mac","name":"示例","adapter":"maccms-api","apiUrl":"https://example.org/api.php/provide/vod/","allowedMediaHosts":["cdn.example.org"],"proxyMedia":true,"proxyCover":true,"cacheTtlSec":120}
+```
+
+默认读取上游 class 分类，也可设置 categories 数组（id、name）。列表按上游页长分页，搜索使用 wd，分类使用 t，详情使用 ids。多线路按原顺序分组显示在线性选集列表中，集名前显示线路名。健康检查仅验证列表。上线后还需抽测播放清单与实际分片。
+
+回归测试运行 `node scripts/test-maccms.mjs` 和 `node scripts/test-custom-channels.mjs`。

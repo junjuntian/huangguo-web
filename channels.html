@@ -82,6 +82,7 @@ function customCardHtml(item) {
 }
 
 async function loadCategories() {
+  const channel = STATE.ch;
   const el = $('#cat-tabs');
   el.innerHTML = '';
   try {
@@ -89,6 +90,7 @@ async function loadCategories() {
     if (r.status === 401) { location.replace('/login'); return; }
     if (!r.ok) return;
     const d = await r.json();
+    if (STATE.ch !== channel) return;
     const cats = (d && d.categories) || [];
     if (cats.length > 1) {
       chips(el, cats.map((c) => ({ n: c.count ? `${c.name} (${c.count})` : c.name, v: c.id })), STATE.cat, (v) => {
@@ -99,9 +101,11 @@ async function loadCategories() {
   } catch (e) {}
 }
 
+let listVersion = 0;
 async function loadPage(reset) {
-  if (STATE.loading || !STATE.ch) return;
+  if ((!reset && STATE.loading) || !STATE.ch) return;
   if (!reset && STATE.page >= STATE.pages) return;
+  const version = ++listVersion;
   STATE.loading = true;
   const grid = $('#grid');
   setStatus($('#status'), reset ? '正在加载频道内容…' : '正在自动加载下一页…');
@@ -120,6 +124,7 @@ async function loadPage(reset) {
       throw Error(err.error || ('HTTP ' + r.status));
     }
     const d = await r.json();
+    if (version !== listVersion) return;
     const list = d.items || [];
     STATE.page = d.page || next;
     STATE.pages = d.pagecount || 1;
@@ -140,9 +145,9 @@ async function loadPage(reset) {
     const more = $('#more');
     if (more) more.onclick = () => loadPage(false);
   } catch (e) {
-    setStatus($('#status'), '加载失败：' + String(e.message || e));
+    if (version === listVersion) setStatus($('#status'), '加载失败：' + String(e.message || e));
   } finally {
-    STATE.loading = false;
+    if (version === listVersion) STATE.loading = false;
   }
 }
 
@@ -167,7 +172,7 @@ async function selectChannel(chId) {
   u.searchParams.set('ch', found.id);
   history.replaceState(null, '', u);
 
-  await loadCategories();
+  loadCategories();
   resetList();
 }
 

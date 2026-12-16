@@ -2,10 +2,12 @@
 // 仅从环境变量 CUSTOM_CHANNELS_FILE 或 CUSTOM_CHANNELS_JSON 加载配置，代码库零硬编码第三方站点。
 
 import fs from 'node:fs';
+import { createMacCmsAdapter } from './adapters/maccms.mjs';
 import { createStaticJsonAdapter } from './adapters/staticJson.mjs';
 import { createPaginatedApiAdapter } from './adapters/paginatedApi.mjs';
 
 function buildAdapter(cfg) {
+  if (cfg.adapter === 'maccms-api') return createMacCmsAdapter(cfg);
   if (cfg.adapter === 'static-json') return createStaticJsonAdapter(cfg);
   if (cfg.adapter === 'paginated-api') return createPaginatedApiAdapter(cfg);
   throw new Error(`不支持的适配器类型: ${cfg.adapter}`);
@@ -123,7 +125,18 @@ export function createChannelManager(env = process.env) {
     }
     const headers = { 'User-Agent': ch.userAgent };
     if (ch.referer) headers.Referer = ch.referer;
-    const r = await fetch(targetUrl, { headers });
+    let r;
+    for (let redirects = 0; redirects <= 4; redirects++) {
+      r = await fetch(targetUrl, { headers, redirect: 'manual', signal: AbortSignal.timeout(30000) });
+      if (![301, 302, 303, 307, 308].includes(r.status)) break;
+      await r.body?.cancel();
+      const location = r.headers.get('location');
+      if (!location || redirects === 4) throw new Error('媒体重定向异常');
+      targetUrl = new URL(location, targetUrl).href;
+      if (!isAllowedProxyTarget(ch, targetUrl)) {
+        return { status: 403, contentType: 'text/plain', body: Buffer.from('Proxy redirect not allowed') };
+      }
+    }
     const ct = r.headers.get('content-type') || 'application/octet-stream';
     const buf = Buffer.from(await r.arrayBuffer());
     if (!r.ok) return { status: r.status, contentType: ct, body: buf };

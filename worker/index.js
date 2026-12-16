@@ -34,7 +34,6 @@ const CATEGORIES = [
   { type_id: 'ai-huanlian', type_name: 'AI换脸' },
   { type_id: 'ai-mogai', type_name: 'AI魔改' },
   { type_id: 'ranks', type_name: '排行榜' },
-  { type_id: 'chigua', type_name: '黄果吃瓜' },
   { type_id: 'topics', type_name: '话题精选' }
 ];
 const SORTS = [
@@ -44,7 +43,6 @@ const SORTS = [
   { n: '随机推荐', v: 'random' }
 ];
 const RANKS = ['hot', 'recommend', 'potential'];
-const CHIGUA = ['all', 'remen', 'yuanchuang'];
 
 function readConfig(env) {
   const e = env || {};
@@ -312,29 +310,6 @@ function parseRankCards(html, site) {
   }
   return out;
 }
-function parseChigua(html, site) {
-  const starts = [];
-  const re = /<a[^>]*class="[^"]*hg-post-card[^"]*"[^>]*>/g;
-  let m;
-  while ((m = re.exec(html))) starts.push(m.index);
-  const out = [];
-  const seen = {};
-  for (let i = 0; i < starts.length; i++) {
-    const b = html.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : Math.min(html.length, starts[i] + 6000));
-    const hm = b.match(/href="\/archives\/(\d+)\//);
-    if (!hm) continue;
-    const pid = hm[1];
-    if (seen[pid]) continue;
-    const tm = b.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
-    const name = cleanTitle(tm ? tm[1] : '');
-    if (!name || name.length > 120) continue;
-    const im = b.match(/<img[^>]+data-src="([^"]+)"/i) || b.match(/<img[^>]+src="([^"]+)"/i);
-    const mm = b.match(/hg-post-card__meta[^>]*>([\s\S]*?)<\/p>/i);
-    seen[pid] = 1;
-    out.push({ vod_id: 'archives_' + pid, vod_name: name, vod_pic: imageProxy(im ? im[1] : '', site), vod_remarks: mm ? cleanTitle(mm[1]) : '吃瓜', vod_tags: [], vod_desc: '' });
-  }
-  return out;
-}
 function parseEpisodes(id, html, site) {
   const list = [{ ep: '1', url: site + '/video/' + id + '/', title: epTitle(1) }];
   const seen = { '1': 1 };
@@ -404,32 +379,7 @@ async function topics(slug, page, size, cfg) {
   const pm = html.match(/data-pages="(\d+)"/);
   return { list: cards.slice(0, size), page, pagecount: pm ? Number(pm[1]) : 1, total: cards.length, limit: size, source: 'html' };
 }
-async function chigua(cate, page, size, cfg) {
-  const base = cate && cate !== 'all' ? '/chigua/' + encodeURIComponent(cate) : '/chigua';
-  const html = await getHtml(cfg.site + base + '/' + (page > 1 ? 'page/' + page + '/' : ''), cfg);
-  const out = parseChigua(html, cfg.site);
-  const pm = html.match(/data-pages="(\d+)"/);
-  return { list: out.slice(0, size), page, pagecount: pm ? Number(pm[1]) : 1, total: out.length, limit: size, source: 'html' };
-}
 async function detail(id, cfg) {
-  if (/^archives_/.test(id)) {
-    const pid = id.replace('archives_', '');
-    const html = await getHtml(cfg.site + '/archives/' + pid + '/', cfg);
-    const h1 = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1];
-    const tt = (html.match(/<title>([\s\S]*?)<\/title>/i) || [])[1];
-    let name = cleanTitle(h1 || tt);
-    if (!name) name = '吃瓜' + pid;
-    let v = '';
-    const vm = html.match(/<video[^>]+src="(https?:\/\/[^"]+)"/i) || html.match(/<iframe[^>]+src="(https?:\/\/[^"]+)"/i) || html.match(/(https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*)/i);
-    if (vm) v = vm[1];
-    return {
-      list: [{
-        vod_id: id, vod_name: name, vod_pic: imageProxy(coverOf(html), cfg.site),
-        vod_remarks: '吃瓜', vod_desc: '', vod_tags: [],
-        episodes: v ? [{ ep: '1', url: v, title: epTitle(1) }] : []
-      }]
-    };
-  }
   const api = await getJson(cfg.site + '/api/videos/' + encodeURIComponent(id), cfg);
   if (api && api.data && api.data.id) {
     const d = api.data;
@@ -700,27 +650,25 @@ async function handle(request, env) {
         sorts: SORTS
       }, 200, cors);
     }
-    if (p === '/categories') return json({ categories: CATEGORIES, sorts: SORTS, ranks: RANKS, chigua: CHIGUA }, 200, cors);
+    if (p === '/categories') return json({ categories: CATEGORIES, sorts: SORTS, ranks: RANKS }, 200, cors);
 
     // 可选签名校验：仅当环境变量配置了 HG_SIG_SECRET 时生效
     const sigCheck = await verifySignature(request, url, cfg);
     if (!sigCheck.ok) return json({ error: sigCheck.reason }, 403, cors);
 
     if (p === '/all') {
-      const out = { categories: CATEGORIES, sorts: SORTS, ranks: RANKS, chigua: CHIGUA, sections: {} };
+      const out = { categories: CATEGORIES, sorts: SORTS, ranks: RANKS, sections: {} };
       const sec = async (k, fn) => {
         try { out.sections[k] = await fn(); } catch (e) { out.sections[k] = { error: String(e) }; }
       };
       await sec('recommend', () => category('ai-duanju', 'latest', 1, 12, cfg));
       await sec('ranksHot', () => ranks('hot', 1, 10, cfg));
       await sec('topics', () => topics('', 1, 9, cfg));
-      await sec('chigua', () => chigua('all', 1, 8, cfg));
       return json(out, 200, cors);
     }
     if (p.indexOf('/category/') === 0) return json(await category(p.split('/')[2] || 'ai-duanju', sort, page, size, cfg), 200, cors);
     if (p.indexOf('/ranks/') === 0) return json(await ranks(p.split('/')[2] || 'hot', page, size, cfg), 200, cors);
     if (p.indexOf('/topics') === 0) return json(await topics(url.searchParams.get('slug') || '', page, size, cfg), 200, cors);
-    if (p.indexOf('/chigua') === 0) return json(await chigua(url.searchParams.get('cate') || 'all', page, size, cfg), 200, cors);
     if (p.indexOf('/search/') === 0) return json(await search(decodeURIComponent(p.split('/')[2] || ''), page, size, cfg), 200, cors);
     if (p.indexOf('/detail/') === 0) return json(await detail(p.split('/')[2] || '', cfg), 200, cors);
     if (p === '/play') {

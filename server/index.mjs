@@ -28,7 +28,8 @@ const AUTH_ENABLED = !!(AUTH_USER && AUTH_PASS);
 const AUTH_SECRET = (process.env.AUTH_SECRET || '').trim()
   || crypto.createHash('sha256').update(`hg-session:${AUTH_USER}:${AUTH_PASS}`).digest('hex');
 const SESSION_COOKIE = 'sid_auth';
-const SESSION_TTL_SEC = Number(process.env.AUTH_TTL_SEC || 30 * 24 * 3600);
+// 浏览器 Cookie Max-Age 上限为 400 天（34560000 秒）；配合每次访问自动滑动续期，实现事实上的永久登录
+const SESSION_TTL_SEC = Number(process.env.AUTH_TTL_SEC || 400 * 24 * 3600);
 
 // 登录防爆破：单 IP 连续失败 5 次锁定 15 分钟
 const MAX_FAILS = 5;
@@ -42,7 +43,6 @@ const ALLOWED_STATIC = new Map([
   ['/play.html', { file: 'play.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/ranks.html', { file: 'ranks.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/topics.html', { file: 'topics.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
-  ['/chigua.html', { file: 'chigua.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/api.html', { file: 'api.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/play.css', { file: 'play.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
@@ -144,8 +144,8 @@ function parseCookies(req) {
   return out;
 }
 
-function signSession(user, expSec) {
-  const payload = `${user}.${expSec}`;
+function signSession(user) {
+  const payload = `perm.${user}`;
   const mac = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('base64url');
   return `${payload}.${mac}`;
 }
@@ -154,12 +154,32 @@ function verifySession(token) {
   if (!token) return false;
   const parts = String(token).split('.');
   if (parts.length !== 3) return false;
+  // 兼容永久签名（perm.<user>.<mac>）与旧版带时间戳签名（<user>.<exp>.<mac>）
+  if (parts[0] === 'perm') {
+    const [, user, mac] = parts;
+    if (!safeEqual(user, AUTH_USER)) return false;
+    const expected = crypto.createHmac('sha256', AUTH_SECRET).update(`perm.${user}`).digest('base64url');
+    return safeEqual(mac, expected);
+  }
   const [user, expStr, mac] = parts;
   if (!safeEqual(user, AUTH_USER)) return false;
   const exp = Number(expStr);
   if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return false;
   const expected = crypto.createHmac('sha256', AUTH_SECRET).update(`${user}.${expStr}`).digest('base64url');
   return safeEqual(mac, expected);
+}
+
+function buildSessionCookieHeader(req) {
+  const token = signSession(AUTH_USER);
+  const parts = [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${SESSION_TTL_SEC}`
+  ];
+  if (isSecureRequest(req)) parts.push('Secure');
+  return parts.join('; ');
 }
 
 function isAuthed(req) {
@@ -265,17 +285,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       loginAttempts.delete(ip);
-      const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SEC;
-      const token = signSession(AUTH_USER, exp);
-      const cookieParts = [
-        `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
-        'Path=/',
-        'HttpOnly',
-        'SameSite=Lax',
-        `Max-Age=${SESSION_TTL_SEC}`
-      ];
-      if (isSecureRequest(req)) cookieParts.push('Secure');
-      writeJson(res, 200, { ok: true }, { 'Set-Cookie': cookieParts.join('; ') });
+      writeJson(res, 200, { ok: true }, { 'Set-Cookie': buildSessionCookieHeader(req) });
       return;
     }
 
@@ -326,6 +336,7 @@ const server = http.createServer(async (req, res) => {
       res.statusCode = webRes.status;
       for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) res.setHeader(k, v);
       webRes.headers.forEach((value, key) => res.setHeader(key, value));
+      if (AUTH_ENABLED) res.setHeader('Set-Cookie', buildSessionCookieHeader(req));
       if (!webRes.body) {
         res.end();
         return;
@@ -334,16 +345,20 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 4. 白名单前端静态文件托管
+    // 4. 白名单前端静态文件托管（页面访问顺手滑动续期 Cookie）
     const staticEntry = ALLOWED_STATIC.get(pathname);
     if (staticEntry && (req.method === 'GET' || req.method === 'HEAD')) {
       const fullPath = path.join(ROOT_DIR, staticEntry.file);
       const content = await fs.promises.readFile(fullPath);
+      const extra = (AUTH_ENABLED && staticEntry.type.startsWith('text/html'))
+        ? { 'Set-Cookie': buildSessionCookieHeader(req) }
+        : {};
       res.writeHead(200, {
         ...BASE_SECURITY_HEADERS,
         'Content-Type': staticEntry.type,
         'Cache-Control': staticEntry.cache,
-        'Content-Length': content.length
+        'Content-Length': content.length,
+        ...extra
       });
       res.end(req.method === 'HEAD' ? undefined : content);
       return;

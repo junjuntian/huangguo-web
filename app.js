@@ -277,7 +277,6 @@ function translatePath(path) {
     return '/search?q=' + m[1] + (qs ? sep + qs.slice(1) : '');
   }
   if ((m = p.match(/^\/detail\/([^\/]+)$/))) return '/videos/' + m[1];
-  if (p === '/chigua') return '/posts' + qs;
   return p + qs;
 }
 
@@ -557,11 +556,6 @@ const RANK_TABS = [
   { n: '热播榜', v: 'hot' },
   { n: '推荐榜', v: 'recommend' },
   { n: '潜力榜', v: 'potential' }
-];
-const CHIGUA_TABS = [
-  { n: '全部', v: 'all' },
-  { n: '热门吃瓜', v: 'remen' },
-  { n: 'AI原创', v: 'yuanchuang' }
 ];
 
 async function loadMeta() {

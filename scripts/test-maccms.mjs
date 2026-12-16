@@ -17,7 +17,8 @@ try {
     const p = new URL(url).searchParams;
     calls.push(p);
     return Response.json({ code: 1, class: [{ type_id: 3, type_name: '分类' }],
-      list: [row], page: p.get('pg') || '1', total: '41', limit: '20', pagecount: '3' });
+      list: Array(p.get('pg') === '2' ? 20 : 1).fill(row),
+      page: p.get('pg') || '1', total: '41', limit: '20', pagecount: '3' });
   };
   assert.equal((await api.getCategories())[1].id, '3');
   const list = await api.list({ q: '示例 & +', page: 2, category: '3' });
@@ -31,6 +32,8 @@ try {
   assert.equal((await api.play('42', '3')).url, base + '3.m3u8');
   await assert.rejects(api.play('42', '4'));
   assert.equal(calls.length, 3);
+  const short = await api.list({ q: 'short' });
+  assert.deepEqual([short.total, short.pagecount], [1, 1]);
   assert.equal(await api.detail('7'), null);
   assert.equal((await manager.proxyMedia(channel, base + 'a', '')).status, 403);
   assert.equal((await api.health()).ok, true);

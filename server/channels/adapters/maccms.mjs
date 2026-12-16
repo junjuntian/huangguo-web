@@ -70,9 +70,13 @@ export function createMacCmsAdapter(cfg) {
       if (/^\d+$/.test(category)) params.t = category;
       if (q.trim()) params.wd = q.trim();
       const data = await request(params);
-      return { items: data.list.map(item), total: Number(data.total) || data.list.length,
-        page: Number(data.page) || params.pg, pagecount: Number(data.pagecount) || 1,
-        size: Number(data.limit) || data.list.length };
+      // Some search endpoints report the unfiltered total even on the final page.
+      const current = Number(data.page) || params.pg;
+      const size = Number(data.limit) || data.list.length;
+      const end = data.list.length < size;
+      return { items: data.list.map(item), size, page: current,
+        total: end ? (current - 1) * size + data.list.length : Number(data.total) || data.list.length,
+        pagecount: end ? current : Number(data.pagecount) || 1 };
     },
     async detail(id) {
       const row = await find(id);

@@ -3,272 +3,434 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>播放 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261216b">
-<link rel="stylesheet" href="play.css?v=20261216b">
+<meta name="robots" content="noindex,nofollow">
+<title>播放 · 私人影院</title>
+<link rel="stylesheet" href="style.css?v=20261216c">
+<link rel="stylesheet" href="play.css?v=20261216c">
 </head>
 <body class="play-body">
-<header class="topbar">
-  <div class="brand"><a class="mark" href="index.html">黄</a><div><a class="home-link" href="index.html"><strong>黄果解析</strong></a><small>播放页</small></div></div>
-  <nav class="top-nav">
-    <a href="index.html">全部剧集</a>
-    <a href="ranks.html">排行榜</a>
-    <a href="topics.html">专辑专题</a>
-    <a href="chigua.html">黄果吃瓜</a>
-    <a href="api.html">接口</a>
-  </nav>
+<header class="play-topbar">
+  <div class="play-top-left">
+    <a class="btn-back" href="index.html">← 返回首页</a>
+    <div class="play-top-title" id="player-title">加载中…</div>
+    <span class="badge-playing">正在播放</span>
+  </div>
+  <div class="play-top-right">
+    <button class="btn-fav-top" id="btn-fav" type="button">♡ 收藏</button>
+    <button class="btn-logout" type="button" data-logout>退出</button>
+  </div>
 </header>
 
 <main class="play-main">
-  <section class="player-wrap">
-    <div class="player-box" id="player-box">
-      <div class="player-loading" id="player-loading">正在加载播放器…</div>
-      <video id="video" playsinline preload="metadata"></video>
-      <div class="hg-ctrl" id="hg-ctrl">
-        <button id="btn-play" title="播放/暂停">▶</button>
-        <span class="hg-time" id="hg-time">00:00 / 00:00</span>
-        <div class="hg-seek" id="hg-seek">
-          <div class="hg-seek-track">
-            <div class="hg-seek-buffer" id="hg-buffer"></div>
-            <div class="hg-seek-played" id="hg-played"></div>
-            <div class="hg-seek-thumb" id="hg-thumb"></div>
+  <section class="theater-grid">
+    <!-- 左侧 70% 主影院播放器 -->
+    <div class="player-wrap">
+      <div class="player-box" id="player-box">
+        <div class="player-loading" id="player-loading">正在解析片源…</div>
+        <div class="resume-toast" id="resume-toast"></div>
+        <video id="video" playsinline preload="metadata"></video>
+
+        <div class="hg-ctrl" id="hg-ctrl">
+          <div class="hg-seek" id="hg-seek">
+            <div class="hg-seek-track">
+              <div class="hg-seek-buffer" id="hg-buffer"></div>
+              <div class="hg-seek-played" id="hg-played"></div>
+              <div class="hg-seek-thumb" id="hg-thumb"></div>
+            </div>
+          </div>
+          <div class="hg-ctrl-row">
+            <div class="hg-ctrl-left">
+              <button class="ctrl-btn" id="btn-play" type="button" title="播放/暂停 (Space)">▶</button>
+              <button class="ctrl-btn" id="ctrl-prev" type="button" title="上一集 (Shift+←)" disabled>⏮</button>
+              <button class="ctrl-btn" id="ctrl-next" type="button" title="下一集 (Shift+→)" disabled>⏭</button>
+              <div class="vol-wrap">
+                <button class="ctrl-btn" id="btn-mute" type="button" title="静音 (M)">🔊</button>
+                <input class="vol-slider" id="vol-slider" type="range" min="0" max="1" step="0.05" value="1" aria-label="音量">
+              </div>
+              <span class="hg-time" id="hg-time">00:00 / 00:00</span>
+            </div>
+            <div class="hg-ctrl-right">
+              <span class="ctrl-badge" id="badge-res" hidden></span>
+              <div class="codec-pill" id="codec-switch" hidden>
+                <button id="btn-h264" type="button">H.264</button>
+                <button id="btn-hevc" type="button">HEVC</button>
+              </div>
+              <div class="speed-wrap">
+                <button class="ctrl-btn" id="btn-speed" type="button" title="倍速播放">1.0x</button>
+                <div class="speed-menu" id="speed-menu" hidden>
+                  <button type="button" data-rate="0.5">0.5x</button>
+                  <button type="button" data-rate="0.75">0.75x</button>
+                  <button type="button" data-rate="1">1.0x</button>
+                  <button type="button" data-rate="1.25">1.25x</button>
+                  <button type="button" data-rate="1.5">1.5x</button>
+                  <button type="button" data-rate="2">2.0x</button>
+                </div>
+              </div>
+              <button class="ctrl-btn" id="btn-fs" type="button" title="全屏 (F)">⛶</button>
+            </div>
           </div>
         </div>
-        <button id="btn-mute" title="静音">🔊</button>
-        <button id="btn-fs" title="全屏">⛶</button>
       </div>
+      <div class="player-status" id="player-status">正在初始化播放器…</div>
     </div>
-    <div class="player-bar">
-      <div class="player-title" id="player-title">加载中…</div>
-      <div class="player-actions">
-        <div class="codec-switch" id="codec-switch" hidden>
-          <button id="btn-h264" type="button">H.264</button>
-          <button id="btn-hevc" type="button">HEVC</button>
-        </div>
-        <button id="btn-prev" disabled>上一集</button>
-        <button id="btn-next" disabled>下一集</button>
-        <a id="btn-source" class="ghost" href="#" target="_blank" rel="noreferrer">原始地址 ↗</a>
+
+    <!-- 右侧 30% 分段选集面板 -->
+    <aside class="ep-panel">
+      <div class="ep-panel-head">
+        <h2>选集</h2>
+        <span id="ep-count">加载中</span>
       </div>
-    </div>
-    <div id="warn"></div>
-    <div class="player-status" id="player-status"></div>
+      <div class="ep-ranges" id="ep-ranges" hidden></div>
+      <div class="episodes" id="episodes"></div>
+      <div class="ep-panel-foot">
+        <button id="btn-prev" type="button" disabled>← 上一集</button>
+        <button id="btn-next" type="button" disabled>下一集 →</button>
+        <a id="btn-source" href="#" target="_blank" rel="noreferrer">流地址 ↗</a>
+      </div>
+    </aside>
   </section>
 
-  <section class="info-grid">
-    <aside class="poster-col">
-      <div class="poster" id="poster"></div>
-      <div class="meta-list" id="meta-list"></div>
-    </aside>
-    <div class="info-col">
-      <span class="section-label">DETAIL · 剧集信息</span>
+  <!-- 剧集元数据 -->
+  <section class="detail-bar">
+    <div class="detail-poster" id="poster"></div>
+    <div class="detail-info">
       <h1 id="title">加载中…</h1>
-      <div class="tags" id="tags"></div>
-      <p class="desc" id="desc"></p>
-      <div class="ep-block">
-        <div class="ep-head"><span class="section-label">EPISODES · 选集</span><span id="ep-count"></span></div>
-        <div class="episodes" id="episodes"></div>
-      </div>
-      <div class="related-block">
-        <div class="ep-head"><span class="section-label">RELATED · 相关推荐</span></div>
-        <section class="grid" id="related"></section>
-      </div>
+      <div class="detail-meta" id="meta-pills"></div>
+      <p class="desc detail-desc" id="desc"></p>
     </div>
+  </section>
+
+  <!-- 相关推荐 -->
+  <section class="related-sec">
+    <h2>相关推荐</h2>
+    <div class="nf-row" id="related"></div>
   </section>
 </main>
 
-<footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
+<footer>私人访问 · 仅限授权使用</footer>
 
-<script src="config.js?v=20261216b"></script>
-<script src="app.js?v=20261216b"></script>
+<script src="config.js?v=20261216c"></script>
+<script src="app.js?v=20261216c"></script>
 <script>
-const $=s=>document.querySelector(s);
-let hlsPlayer=null;
-let DATA={id:'',ep:'1',episodes:[],list:null};
-let STREAM={h264:'',h264Proxy:'',hevc:'',hevcProxy:'',codec:'h264',source:'dx150',declaredDuration:0,resolution:'',note:''};
+const $ = (s) => document.querySelector(s);
+const GROUP_SIZE = 20;
+let hlsPlayer = null;
+let saveTimer = null;
+let toastTimer = null;
+let DATA = { id: '', ep: '1', episodes: [], item: null, groupIdx: 0 };
+let STREAM = { h264: '', h264Proxy: '', hevc: '', hevcProxy: '', codec: 'h264', source: 'dx150', declaredDuration: 0, resolution: '', note: '' };
 
-function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function qs(k,d){const v=new URLSearchParams(location.search).get(k);return v===null?d:v}
-function fmtDur(s){s=Math.round(Number(s)||0);if(!s)return '-';const m=Math.floor(s/60),r=s%60;return m?m+' 分 '+r+' 秒':r+' 秒';}
-function canPlayHevc(){
-  try{
-    if(window.MediaSource&&typeof window.MediaSource.isTypeSupported==='function'){
-      if(window.MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"')||window.MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"'))return true;
+function qs(k, d) { const v = new URLSearchParams(location.search).get(k); return v === null ? d : v; }
+function fmtDur(s) { s = Math.round(Number(s) || 0); if (!s) return '-'; const m = Math.floor(s / 60), r = s % 60; return m ? m + ' 分 ' + r + ' 秒' : r + ' 秒'; }
+function fmtTime(s) {
+  s = Math.max(0, Math.floor(Number(s) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(x)}` : `${p(m)}:${p(x)}`;
+}
+
+function destroyPlayer() { if (hlsPlayer) { try { hlsPlayer.destroy(); } catch (e) {} hlsPlayer = null; } }
+function setPlayerStatus(t, cls) { const el = $('#player-status'); el.textContent = t || ''; el.className = 'player-status' + (cls ? ' ' + cls : ''); }
+
+function showToast(text) {
+  const el = $('#resume-toast');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function canPlayHevc() {
+  try {
+    if (window.MediaSource && typeof window.MediaSource.isTypeSupported === 'function') {
+      if (window.MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') || window.MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"')) return true;
     }
-    const v=document.createElement('video');
-    return !!(v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')||v.canPlayType('application/vnd.apple.mpegurl; codecs="hvc1.1.6.L93.B0"'));
-  }catch(e){return false}
+    const v = document.createElement('video');
+    return !!(v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') || v.canPlayType('application/vnd.apple.mpegurl; codecs="hvc1.1.6.L93.B0"'));
+  } catch (e) { return false; }
 }
-function renderStreamStatus(){
-  const parts=['数据源 '+(STREAM.source==='dx150'?'加密接口':STREAM.source)];
-  parts.push('编码 '+(STREAM.codec==='hevc'?'HEVC (H.265)':'H.264'));
-  if(STREAM.resolution)parts.push('分辨率 '+STREAM.resolution);
-  if(STREAM.declaredDuration)parts.push('本集 '+fmtDur(STREAM.declaredDuration));
-  if(STREAM.note)parts.push(STREAM.note);
+
+function renderStreamStatus() {
+  const parts = ['数据源 ' + (STREAM.source === 'dx150' ? '加密接口' : STREAM.source)];
+  parts.push('编码 ' + (STREAM.codec === 'hevc' ? 'HEVC (H.265)' : 'H.264'));
+  if (STREAM.resolution) parts.push('分辨率 ' + STREAM.resolution);
+  if (STREAM.declaredDuration) parts.push('本集 ' + fmtDur(STREAM.declaredDuration));
+  if (STREAM.note) parts.push(STREAM.note);
   setPlayerStatus(parts.join(' · '));
-}
-function updateCodecButtons(){
-  const wrap=$('#codec-switch'),b264=$('#btn-h264'),bhevc=$('#btn-hevc');
-  if(!wrap||!b264||!bhevc)return;
-  const hasHevc=!!(STREAM.hevc&&STREAM.hevc!==STREAM.h264);
-  wrap.hidden=!hasHevc;
-  b264.classList.toggle('active',STREAM.codec==='h264');
-  bhevc.classList.toggle('active',STREAM.codec==='hevc');
-  bhevc.title=canPlayHevc()?'切换到 HEVC (H.265) 流':'当前浏览器可能不支持 HEVC，播放失败将自动回退 H.264';
-}
-
-function destroyPlayer(){if(hlsPlayer){try{hlsPlayer.destroy()}catch(e){}hlsPlayer=null}}
-function setPlayerStatus(t,cls){const el=$('#player-status');el.textContent=t||'';el.className='player-status'+(cls?' '+cls:'')}
-function setWarn(html){$('#warn').innerHTML=html||''}
-
-// 播放：**优先直连原始 m3u8**。
-// 原因：CDN 按请求出口 IP 下发不同播放列表 —— 浏览器出口=用户真实 IP，能拿到完整片源；
-// 若走 Cloudflare Worker 代理，出口是数据中心 IP，只会拿到约 54 秒的预览片段。
-// 因此 direct 是首选，fallback（Worker /raw 代理）仅在直连失败时兜底。
-// ===== 自定义播放控制条 =====
-// 不依赖原生 controls：各浏览器把控制栏裁掉或在高 z-index 层下方时，原生控件会消失。
-function fmtTime(s){
-  s=Math.max(0,Math.floor(Number(s)||0));
-  const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
-  const p=n=>String(n).padStart(2,'0');
-  return h?`${h}:${p(m)}:${p(x)}`:`${p(m)}:${p(x)}`;
-}
-function bindControls(){
-  const box=$('#player-box'), video=$('#video');
-  if(!video||!box)return;
-  const btnPlay=$('#btn-play'), btnMute=$('#btn-mute'), btnFs=$('#btn-fs');
-  const timeEl=$('#hg-time'), seek=$('#hg-seek');
-  const played=$('#hg-played'), buffer=$('#hg-buffer'), thumb=$('#hg-thumb');
-
-  function paint(){
-    const d=video.duration;
-    const pct=(d&&isFinite(d))?(video.currentTime/d*100):0;
-    played.style.width=pct+'%';
-    thumb.style.left=pct+'%';
-    let buf=0;
-    try{ if(video.buffered.length&&d) buf=video.buffered.end(video.buffered.length-1)/d*100; }catch(e){}
-    buffer.style.width=Math.min(100,buf)+'%';
-    timeEl.textContent=fmtTime(video.currentTime)+' / '+(d&&isFinite(d)?fmtTime(d):'00:00');
-    btnPlay.textContent=video.paused?'▶':'❚❚';
+  const resBadge = $('#badge-res');
+  if (resBadge) {
+    resBadge.hidden = !STREAM.resolution;
+    resBadge.textContent = STREAM.resolution;
   }
-  video.addEventListener('timeupdate',paint);
-  video.addEventListener('durationchange',paint);
-  video.addEventListener('progress',paint);
-  function syncResolution(){
-    if(video.videoWidth&&video.videoHeight){
-      STREAM.resolution=video.videoWidth+'×'+video.videoHeight;
+}
+
+function updateCodecButtons() {
+  const wrap = $('#codec-switch'), b264 = $('#btn-h264'), bhevc = $('#btn-hevc');
+  if (!wrap || !b264 || !bhevc) return;
+  const hasHevc = !!(STREAM.hevc && STREAM.hevc !== STREAM.h264);
+  wrap.hidden = !hasHevc;
+  b264.classList.toggle('active', STREAM.codec === 'h264');
+  bhevc.classList.toggle('active', STREAM.codec === 'hevc');
+  bhevc.title = canPlayHevc() ? '切换到 HEVC (H.265)' : '当前浏览器可能不支持 HEVC，失败将自动回退 H.264';
+}
+
+function applySpeed(rate) {
+  const r = Number(rate) || 1;
+  const video = $('#video');
+  if (video) video.playbackRate = r;
+  HGStore.setSpeed(r);
+  $('#btn-speed').textContent = (Number.isInteger(r) ? r.toFixed(1) : String(r)) + 'x';
+  document.querySelectorAll('#speed-menu button').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.rate) === r);
+  });
+}
+
+function persistNow() {
+  const video = $('#video');
+  if (!DATA.id || !DATA.item || !video) return;
+  const t = Math.floor(video.currentTime || 0);
+  const d = isFinite(video.duration) ? Math.floor(video.duration) : (STREAM.declaredDuration || 0);
+  if (t < 2) return;
+  HGStore.saveProgress({
+    vod_id: DATA.id,
+    vod_name: DATA.item.vod_name,
+    vod_pic: DATA.item.vod_pic,
+    vod_remarks: DATA.item.vod_remarks,
+    vod_score: DATA.item.vod_score,
+    ep: DATA.ep,
+    time: t,
+    duration: d
+  });
+}
+
+function syncFavButton() {
+  const btn = $('#btn-fav');
+  if (!btn || !DATA.id) return;
+  const fav = HGStore.isFav(DATA.id);
+  btn.classList.toggle('active', fav);
+  btn.textContent = fav ? '♥ 已收藏' : '♡ 收藏';
+}
+
+// ===== 分段选集面板 =====
+function renderEpisodePanel() {
+  const total = DATA.episodes.length;
+  $('#ep-count').textContent = `全 ${total} 集`;
+  const activeIdx = Math.max(0, DATA.episodes.findIndex((e) => String(e.ep) === String(DATA.ep)));
+  const totalGroups = Math.max(1, Math.ceil(total / GROUP_SIZE));
+  if (DATA.groupIdx >= totalGroups) DATA.groupIdx = Math.floor(activeIdx / GROUP_SIZE);
+
+  const rangesEl = $('#ep-ranges');
+  if (totalGroups > 1) {
+    rangesEl.hidden = false;
+    rangesEl.innerHTML = Array.from({ length: totalGroups }, (_, g) => {
+      const start = g * GROUP_SIZE + 1;
+      const end = Math.min(total, (g + 1) * GROUP_SIZE);
+      return `<button type="button" class="${g === DATA.groupIdx ? 'active' : ''}" data-g="${g}">${start}-${end}</button>`;
+    }).join('');
+    rangesEl.querySelectorAll('button').forEach((b) => {
+      b.onclick = () => { DATA.groupIdx = Number(b.dataset.g); renderEpisodePanel(); };
+    });
+  } else {
+    rangesEl.hidden = true;
+  }
+
+  const watchedMap = HGStore.getWatchedEps(DATA.id);
+  const slice = DATA.episodes.slice(DATA.groupIdx * GROUP_SIZE, (DATA.groupIdx + 1) * GROUP_SIZE);
+  const epsEl = $('#episodes');
+  epsEl.innerHTML = slice.map((e) => {
+    const epStr = String(e.ep);
+    const isAct = epStr === String(DATA.ep);
+    const pct = watchedMap[epStr] || 0;
+    const bar = (!isAct && pct > 0) ? `<span class="ep-bar" style="width:${pct}%"></span>` : '';
+    return `<button type="button" data-ep="${esc(epStr)}" class="${isAct ? 'active' : (pct > 0 ? 'watched' : '')}">${esc(epStr)}${bar}</button>`;
+  }).join('');
+  epsEl.querySelectorAll('button').forEach((b) => {
+    b.onclick = () => loadEpisode(b.dataset.ep, true);
+  });
+
+  const hasPrev = activeIdx > 0;
+  const hasNext = activeIdx >= 0 && activeIdx < total - 1;
+  $('#btn-prev').disabled = !hasPrev;
+  $('#btn-next').disabled = !hasNext;
+  $('#ctrl-prev').disabled = !hasPrev;
+  $('#ctrl-next').disabled = !hasNext;
+}
+
+// ===== 播放器控制条与事件绑定 =====
+function bindControls() {
+  const box = $('#player-box'), video = $('#video');
+  const btnPlay = $('#btn-play'), btnMute = $('#btn-mute'), volSlider = $('#vol-slider'), btnFs = $('#btn-fs');
+  const timeEl = $('#hg-time'), seek = $('#hg-seek');
+  const played = $('#hg-played'), buffer = $('#hg-buffer'), thumb = $('#hg-thumb');
+  const btnSpeed = $('#btn-speed'), speedMenu = $('#speed-menu');
+
+  function paint() {
+    const d = video.duration;
+    const pct = (d && isFinite(d)) ? (video.currentTime / d * 100) : 0;
+    played.style.width = pct + '%';
+    thumb.style.left = pct + '%';
+    let buf = 0;
+    try { if (video.buffered.length && d) buf = video.buffered.end(video.buffered.length - 1) / d * 100; } catch (e) {}
+    buffer.style.width = Math.min(100, buf) + '%';
+    timeEl.textContent = fmtTime(video.currentTime) + ' / ' + (d && isFinite(d) ? fmtTime(d) : '00:00');
+    btnPlay.textContent = video.paused ? '▶' : '❚❚';
+  }
+  function syncResolution() {
+    if (video.videoWidth && video.videoHeight) {
+      STREAM.resolution = video.videoWidth + '×' + video.videoHeight;
       renderStreamStatus();
     }
   }
-  video.addEventListener('loadedmetadata',()=>{ paint(); syncResolution(); });
-  video.addEventListener('resize',syncResolution);
-  video.addEventListener('play',paint);
-  video.addEventListener('pause',paint);
 
-  btnPlay.onclick=()=>{ video.paused?video.play().catch(()=>{}):video.pause(); };
-  video.addEventListener('click',()=>{ video.paused?video.play().catch(()=>{}):video.pause(); });
+  video.addEventListener('timeupdate', paint);
+  video.addEventListener('durationchange', paint);
+  video.addEventListener('progress', paint);
+  video.addEventListener('loadedmetadata', () => { paint(); syncResolution(); applySpeed(HGStore.getSpeed()); });
+  video.addEventListener('resize', syncResolution);
+  video.addEventListener('play', paint);
+  video.addEventListener('pause', () => { paint(); persistNow(); });
+  video.addEventListener('ended', () => {
+    persistNow();
+    const i = DATA.episodes.findIndex((e) => String(e.ep) === String(DATA.ep));
+    if (i >= 0 && i < DATA.episodes.length - 1) {
+      showToast('本集播放完毕，即将自动播放下一集…');
+      setTimeout(() => step(1), 1200);
+    }
+  });
 
-  btnMute.onclick=()=>{ video.muted=!video.muted; btnMute.textContent=video.muted?'🔇':'🔊'; };
-  btnFs.onclick=()=>{
-    if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
-    else if(box.requestFullscreen)box.requestFullscreen().catch(()=>{});
-    else if(video.webkitEnterFullscreen)video.webkitEnterFullscreen();
+  // 每 3 秒自动保存续播进度
+  clearInterval(saveTimer);
+  saveTimer = setInterval(() => { if (!video.paused) persistNow(); }, 3000);
+  window.addEventListener('beforeunload', persistNow);
+
+  const togglePlay = () => { video.paused ? video.play().catch(() => {}) : video.pause(); };
+  btnPlay.onclick = togglePlay;
+  video.addEventListener('click', () => { speedMenu.hidden = true; togglePlay(); });
+
+  btnMute.onclick = () => {
+    video.muted = !video.muted;
+    btnMute.textContent = video.muted || video.volume === 0 ? '🔇' : '🔊';
+  };
+  volSlider.oninput = () => {
+    video.volume = Number(volSlider.value);
+    video.muted = video.volume === 0;
+    btnMute.textContent = video.muted ? '🔇' : '🔊';
   };
 
-  // 控制条内的交互不应冒泡到 video，否则松手时的 click 会误触发暂停
-  const ctrl=$('#hg-ctrl');
-  if(ctrl){
-    ['click','pointerdown','pointerup','pointermove','dblclick'].forEach(ev=>{
-      ctrl.addEventListener(ev,e=>e.stopPropagation());
-    });
-  }
+  btnSpeed.onclick = (e) => { e.stopPropagation(); speedMenu.hidden = !speedMenu.hidden; };
+  speedMenu.querySelectorAll('button').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      applySpeed(b.dataset.rate);
+      speedMenu.hidden = true;
+      showToast('已切换至 ' + b.textContent + ' 倍速');
+    };
+  });
+  document.addEventListener('click', () => { speedMenu.hidden = true; });
 
-  // 拖动/点击跳转：按下即跟随，松开结束
-  let dragging=false;
-  function seekTo(ev){
-    const r=seek.getBoundingClientRect();
-    const x=Math.min(Math.max((ev.clientX-r.left)/r.width,0),1);
-    const d=video.duration;
-    if(d&&isFinite(d)){ video.currentTime=x*d; paint(); }
-  }
-  seek.addEventListener('pointerdown',e=>{ dragging=true; seek.setPointerCapture&&seek.setPointerCapture(e.pointerId); seekTo(e); });
-  seek.addEventListener('pointermove',e=>{ if(dragging)seekTo(e); });
-  seek.addEventListener('pointerup',e=>{ dragging=false; seek.releasePointerCapture&&seek.releasePointerCapture(e.pointerId); });
-  seek.addEventListener('pointercancel',()=>{ dragging=false; });
+  btnFs.onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else if (box.requestFullscreen) box.requestFullscreen().catch(() => {});
+    else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+  };
 
-  // 鼠标静止 2.4 秒后淡出控制条，移动即恢复
-  let idleTimer=null;
-  function wake(){
+  const ctrl = $('#hg-ctrl');
+  ['click', 'pointerdown', 'pointerup', 'pointermove', 'dblclick'].forEach((ev) => {
+    ctrl.addEventListener(ev, (e) => e.stopPropagation());
+  });
+
+  let dragging = false;
+  function seekTo(ev) {
+    const r = seek.getBoundingClientRect();
+    const x = Math.min(Math.max((ev.clientX - r.left) / r.width, 0), 1);
+    const d = video.duration;
+    if (d && isFinite(d)) { video.currentTime = x * d; paint(); }
+  }
+  seek.addEventListener('pointerdown', (e) => { dragging = true; seek.setPointerCapture && seek.setPointerCapture(e.pointerId); seekTo(e); });
+  seek.addEventListener('pointermove', (e) => { if (dragging) seekTo(e); });
+  seek.addEventListener('pointerup', (e) => { dragging = false; seek.releasePointerCapture && seek.releasePointerCapture(e.pointerId); persistNow(); });
+  seek.addEventListener('pointercancel', () => { dragging = false; });
+
+  let idleTimer = null;
+  function wake() {
     box.classList.remove('idle');
     clearTimeout(idleTimer);
-    idleTimer=setTimeout(()=>{ if(!video.paused)box.classList.add('idle'); },2400);
+    idleTimer = setTimeout(() => { if (!video.paused && speedMenu.hidden) box.classList.add('idle'); }, 2600);
   }
-  ['pointermove','pointerdown','touchstart'].forEach(ev=>box.addEventListener(ev,wake,{passive:true}));
-  video.addEventListener('play',wake);
+  ['pointermove', 'pointerdown', 'touchstart'].forEach((ev) => box.addEventListener(ev, wake, { passive: true }));
+  video.addEventListener('play', wake);
   wake();
+
+  applySpeed(HGStore.getSpeed());
   paint();
   window.__hgPaint = paint;
 }
 
-async function playStream(direct, fallback, triedFallback, resumeAt){
-  const video=$('#video');
+async function playStream(direct, fallback, triedFallback, resumeAt) {
+  const video = $('#video');
   destroyPlayer();
   await loadHlsLib();
-  $('#player-loading').style.display='none';
-  function fallbackFromHevc(reason){
-    if(STREAM.codec==='hevc'&&STREAM.h264){
-      const pos=isFinite(video.currentTime)&&video.currentTime>0?video.currentTime:(resumeAt||0);
-      STREAM.codec='h264';
-      STREAM.resolution='';
-      STREAM.note='HEVC 不兼容，已自动切回 H.264';
+  $('#player-loading').style.display = 'none';
+
+  function fallbackFromHevc(reason) {
+    if (STREAM.codec === 'hevc' && STREAM.h264) {
+      const pos = isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : (resumeAt || 0);
+      STREAM.codec = 'h264';
+      STREAM.resolution = '';
+      STREAM.note = 'HEVC 不兼容，已自动切回 H.264';
       updateCodecButtons();
-      $('#btn-source').href=STREAM.h264;
+      $('#btn-source').href = STREAM.h264;
       renderStreamStatus();
+      showToast('当前设备不支持 HEVC，已自动切回 H.264');
       playStream(STREAM.h264, STREAM.h264Proxy || null, false, pos);
       return true;
     }
-    setPlayerStatus('播放失败：'+(reason||'未知错误'),'bad');
+    setPlayerStatus('播放失败：' + (reason || '未知错误'), 'bad');
     return false;
   }
-  if(!window.Hls||!window.Hls.isSupported()){
-    if(video.canPlayType('application/vnd.apple.mpegurl')){
-      video.src=direct;
-      if(resumeAt>0){
-        const seekOnce=()=>{ try{video.currentTime=resumeAt;}catch(e){} video.removeEventListener('loadedmetadata',seekOnce); };
-        video.addEventListener('loadedmetadata',seekOnce);
+
+  if (!window.Hls || !window.Hls.isSupported()) {
+    if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = direct;
+      if (resumeAt > 3) {
+        const seekOnce = () => { try { video.currentTime = resumeAt; } catch (e) {} video.removeEventListener('loadedmetadata', seekOnce); };
+        video.addEventListener('loadedmetadata', seekOnce);
       }
       renderStreamStatus();
-    }else{
-      setPlayerStatus('当前浏览器不支持 HLS 播放','bad');
+    } else {
+      setPlayerStatus('当前浏览器不支持 HLS 播放', 'bad');
     }
     return;
   }
-  hlsPlayer=new window.Hls({lowLatencyMode:false});
+
+  hlsPlayer = new window.Hls({ lowLatencyMode: false });
   hlsPlayer.loadSource(direct);
   hlsPlayer.attachMedia(video);
-  // hls 解析出时长后立刻刷新控制条，否则首帧前时间条一直是 00:00
-  hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED,function(){
-    const v=$('#video');
-    if(v){
-      if(resumeAt>0){ try{v.currentTime=resumeAt;}catch(e){} }
-      try{v.play().catch(()=>{});}catch(e){}
+  hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED, function () {
+    const v = $('#video');
+    if (v) {
+      v.playbackRate = HGStore.getSpeed();
+      if (resumeAt > 3) {
+        try { v.currentTime = resumeAt; } catch (e) {}
+      }
+      try { v.play().catch(() => {}); } catch (e) {}
     }
-    if(window.__hgPaint) window.__hgPaint();
+    if (window.__hgPaint) window.__hgPaint();
   });
-  hlsPlayer.on(window.Hls.Events.ERROR,function(_e,data){
-    if(!data||!data.fatal)return;
-    // HEVC 解码失败直接回退到 H.264，避免无意义代理重试
-    if(STREAM.codec==='hevc'&&data.type===window.Hls.ErrorTypes.MEDIA_ERROR){
+  hlsPlayer.on(window.Hls.Events.ERROR, function (_e, data) {
+    if (!data || !data.fatal) return;
+    if (STREAM.codec === 'hevc' && data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
       destroyPlayer();
       fallbackFromHevc(data.details);
       return;
     }
-    // 直连失败（CORS/签名/网络）→ 自动回退到后端代理，只回退一次
-    if(!triedFallback&&fallback&&fallback!==direct){
-      STREAM.note='直连失败，改用代理重试…';
+    if (!triedFallback && fallback && fallback !== direct) {
+      STREAM.note = '直连失败，改用代理重试…';
       renderStreamStatus();
-      const pos=isFinite(video.currentTime)&&video.currentTime>0?video.currentTime:(resumeAt||0);
+      const pos = isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : (resumeAt || 0);
       destroyPlayer();
-      playStream(fallback,null,true,pos);
+      playStream(fallback, null, true, pos);
       return;
     }
     destroyPlayer();
@@ -276,114 +438,158 @@ async function playStream(direct, fallback, triedFallback, resumeAt){
   });
 }
 
-function switchCodec(codec){
-  if(codec===STREAM.codec)return;
-  if(codec==='hevc'&&!STREAM.hevc)return;
-  if(codec==='h264'&&!STREAM.h264)return;
-  const video=$('#video');
-  const pos=(video&&isFinite(video.currentTime)&&video.currentTime>0)?video.currentTime:0;
-  STREAM.codec=codec;
-  STREAM.resolution='';
-  STREAM.note='';
+function switchCodec(codec) {
+  if (codec === STREAM.codec) return;
+  if (codec === 'hevc' && !STREAM.hevc) return;
+  if (codec === 'h264' && !STREAM.h264) return;
+  const video = $('#video');
+  const pos = (video && isFinite(video.currentTime) && video.currentTime > 0) ? video.currentTime : 0;
+  STREAM.codec = codec;
+  STREAM.resolution = '';
+  STREAM.note = '';
   updateCodecButtons();
-  const target=codec==='hevc'?STREAM.hevc:STREAM.h264;
-  const proxy=codec==='hevc'?STREAM.hevcProxy:STREAM.h264Proxy;
-  $('#btn-source').href=target;
+  const target = codec === 'hevc' ? STREAM.hevc : STREAM.h264;
+  const proxy = codec === 'hevc' ? STREAM.hevcProxy : STREAM.h264Proxy;
+  $('#btn-source').href = target;
   renderStreamStatus();
   playStream(target, proxy || null, false, pos);
 }
 
-function markActive(ep){
-  document.querySelectorAll('.episodes button').forEach(b=>b.classList.toggle('active',b.dataset.ep===String(ep)));
-  const i=DATA.episodes.findIndex(e=>String(e.ep)===String(ep));
-  $('#btn-prev').disabled=i<=0;
-  $('#btn-next').disabled=i<0||i>=DATA.episodes.length-1;
-}
+async function loadEpisode(ep, push) {
+  persistNow();
+  DATA.ep = String(ep);
+  const activeIdx = Math.max(0, DATA.episodes.findIndex((e) => String(e.ep) === DATA.ep));
+  DATA.groupIdx = Math.floor(activeIdx / GROUP_SIZE);
+  renderEpisodePanel();
 
-async function loadEpisode(ep,push){
-  DATA.ep=String(ep);
-  markActive(DATA.ep);
-  if(push){const u=new URL(location.href);u.searchParams.set('id',DATA.id);u.searchParams.set('ep',DATA.ep);history.replaceState(null,'',u)}
-  setPlayerStatus('正在解析第'+DATA.ep+'集…');
-  setWarn('');
-  $('#player-loading').style.display='';
-  try{
-    // 播放地址经自有后端代理：源站加密端点拦截跨站 Origin
-    const d=await getPlay(DATA.id, DATA.ep);
-    if(!d.url)throw Error('未取到播放地址');
-    STREAM={
-      h264:d.url,
-      h264Proxy:d.proxy||'',
-      hevc:d.hevc||'',
-      hevcProxy:d.hevcProxy||'',
-      codec:'h264',
-      source:d.source||'dx150',
-      declaredDuration:d.declaredDuration||0,
-      resolution:'',
-      note:''
+  if (DATA.item) {
+    document.title = `${DATA.item.vod_name} · 第${DATA.ep}集 · 私人影院`;
+    $('#player-title').textContent = `${DATA.item.vod_name} · 第${DATA.ep}集`;
+  }
+  if (push) {
+    const u = new URL(location.href);
+    u.searchParams.set('id', DATA.id);
+    u.searchParams.set('ep', DATA.ep);
+    history.replaceState(null, '', u);
+  }
+
+  setPlayerStatus('正在解析第 ' + DATA.ep + ' 集…');
+  $('#player-loading').style.display = '';
+  $('#player-loading').textContent = '正在解析片源…';
+
+  try {
+    const d = await getPlay(DATA.id, DATA.ep);
+    if (!d.url) throw Error('未取到播放地址');
+    STREAM = {
+      h264: d.url,
+      h264Proxy: d.proxy || '',
+      hevc: d.hevc || '',
+      hevcProxy: d.hevcProxy || '',
+      codec: 'h264',
+      source: d.source || 'dx150',
+      declaredDuration: d.declaredDuration || 0,
+      resolution: '',
+      note: ''
     };
     updateCodecButtons();
-    $('#btn-source').href=STREAM.h264;
+    $('#btn-source').href = STREAM.h264;
+
+    // 断点续播检查：若该集有未看完的历史秒数则自动跳转
+    let resumeAt = 0;
+    const saved = HGStore.getProgress(DATA.id, DATA.ep);
+    if (saved && saved.time >= 5 && (!saved.duration || saved.time < saved.duration - 8)) {
+      resumeAt = saved.time;
+      showToast(`已从 ${fmtTime(resumeAt)} 继续播放`);
+    }
+
     renderStreamStatus();
-    playStream(STREAM.h264, STREAM.h264Proxy || null, false, 0);
-  }catch(e){
-    const reason=String((e&&e.message)||e||'未知错误');
-    setPlayerStatus('播放地址解析失败：'+reason,'bad');
-    $('#player-loading').textContent='解析失败：'+reason;
+    playStream(STREAM.h264, STREAM.h264Proxy || null, false, resumeAt);
+  } catch (e) {
+    const reason = String((e && e.message) || e || '未知错误');
+    setPlayerStatus('播放地址解析失败：' + reason, 'bad');
+    $('#player-loading').textContent = '解析失败：' + reason;
   }
 }
 
-function step(delta){
-  const i=DATA.episodes.findIndex(e=>String(e.ep)===DATA.ep);
-  const t=DATA.episodes[i+delta];
-  if(t)loadEpisode(t.ep,true);
+function step(delta) {
+  const i = DATA.episodes.findIndex((e) => String(e.ep) === DATA.ep);
+  const t = DATA.episodes[i + delta];
+  if (t) loadEpisode(t.ep, true);
 }
 
-async function loadRelated(id){
-  try{
-    const d=await api('/category/ai-duanju?page=1&size=6&sort=latest');
-    const list=(d.list||[]).filter(x=>String(x.vod_id)!==String(id)).slice(0,6);
-    $('#related').innerHTML=list.map(x=>`<article class="card" data-id="${esc(x.vod_id)}"><div class="cover">${x.vod_pic?imgTag(x.vod_pic,x.vod_name):'<span>黄果</span>'}</div><div class="card-body"><h3>${esc(x.vod_name)}</h3><p>${esc(x.vod_remarks||'')}</p></div></article>`).join('');
-    $('#related').querySelectorAll('.card').forEach(c=>c.onclick=()=>{location.href='play.html?id='+encodeURIComponent(c.dataset.id)+'&ep=1'});
-  }catch(e){$('#related').innerHTML='<div class="empty">推荐加载失败</div>'}
+async function loadRelated(id) {
+  try {
+    const d = await api('/category/ai-duanju?page=1&size=10&sort=hot');
+    const list = (d.list || []).filter((x) => String(x.vod_id) !== String(id)).slice(0, 8);
+    $('#related').innerHTML = gridHtml(list);
+    bindCards($('#related'));
+  } catch (e) {
+    $('#related').innerHTML = '<div class="status">推荐加载失败</div>';
+  }
 }
 
-async function init(){
-  const id=qs('id','');
-  const ep=qs('ep','1');
-  if(!id){$('#title').textContent='缺少剧集参数';setPlayerStatus('请从首页选择剧集进入','bad');return}
-  DATA.id=id;
-  try{
-    const x=(await api('/detail/'+encodeURIComponent(id))).list?.[0];
-    if(!x)throw Error('详情为空');
-    DATA.list=x;
-    DATA.episodes=x.episodes||[];
-    document.title=x.vod_name+' · 第'+ep+'集 · 黄果解析';
-    $('#title').textContent=x.vod_name;
-    $('#player-title').textContent=x.vod_name+' · 第'+ep+'集';
-    $('#desc').textContent=x.vod_desc||'暂无简介';
-    $('#tags').innerHTML=(x.vod_tags||[]).map(t=>`<span>${esc(t)}</span>`).join('');
-    $('#poster').innerHTML=x.vod_pic?imgTag(x.vod_pic,x.vod_name):'<span>黄果</span>';
-    const meta=[['类型',(x.vod_tags||[]).join(' / ')],['集数',x.vod_episode_count?x.vod_episode_count+' 集':'-'],['状态',x.vod_finished?'已完结':'连载中'],['评分',x.vod_score?x.vod_score+' 分':'-'],['年份',x.vod_year||'-'],['作者',x.vod_author||'-'],['热度',x.vod_hot?Number(x.vod_hot).toLocaleString():'-'],['更新',x.vod_created||'-']];
-    $('#meta-list').innerHTML=meta.map(m=>`<div><span>${esc(m[0])}</span><b>${esc(m[1])}</b></div>`).join('');
-    $('#ep-count').textContent=DATA.episodes.length+' 集';
-    $('#episodes').innerHTML=DATA.episodes.map(e=>`<button data-ep="${esc(e.ep)}" class="${String(e.ep)===String(ep)?'active':''}">${esc(e.title||('第'+e.ep+'集'))}</button>`).join('');
-    $('#episodes').querySelectorAll('button').forEach(b=>b.onclick=()=>loadEpisode(b.dataset.ep,true));
-    $('#btn-prev').onclick=()=>step(-1);
-    $('#btn-next').onclick=()=>step(1);
-    $('#btn-h264').onclick=()=>switchCodec('h264');
-    $('#btn-hevc').onclick=()=>switchCodec('hevc');
-    document.addEventListener('keydown',e=>{
-      if(e.target.tagName==='INPUT')return;
-      if(e.key==='ArrowLeft')step(-1);
-      if(e.key==='ArrowRight')step(1);
+async function init() {
+  const id = qs('id', '');
+  const epParam = new URLSearchParams(location.search).get('ep');
+  if (!id) { $('#title').textContent = '缺少剧集参数'; setPlayerStatus('请从首页选择剧集进入', 'bad'); return; }
+  DATA.id = id;
+
+  // 若 URL 未显式传 ep，优先续播上次观看集数
+  let ep = epParam || '1';
+  if (!epParam) {
+    const last = HGStore.getProgress(id);
+    if (last && last.ep) ep = String(last.ep);
+  }
+
+  try {
+    const x = (await api('/detail/' + encodeURIComponent(id))).list?.[0];
+    if (!x) throw Error('详情为空');
+    DATA.item = x;
+    DATA.episodes = x.episodes && x.episodes.length ? x.episodes : [{ ep: '1', title: '第1集' }];
+
+    $('#title').textContent = x.vod_name;
+    $('#desc').textContent = x.vod_desc || '暂无简介';
+    $('#poster').innerHTML = x.vod_pic ? imgTag(x.vod_pic, x.vod_name) : '<div class="cover-empty">HG</div>';
+    const pills = [];
+    if (x.vod_score) pills.push(`<span class="nf-pill red">${esc(String(x.vod_score))} 分</span>`);
+    pills.push(`<span class="nf-pill">${x.vod_finished ? '已完结' : '连载中'}</span>`);
+    if (x.vod_episode_count) pills.push(`<span class="nf-pill">共 ${x.vod_episode_count} 集</span>`);
+    if (x.vod_year) pills.push(`<span class="nf-pill">${esc(x.vod_year)}</span>`);
+    (x.vod_tags || []).slice(0, 5).forEach((t) => pills.push(`<span class="nf-pill">${esc(t)}</span>`));
+    $('#meta-pills').innerHTML = pills.join('');
+
+    syncFavButton();
+    $('#btn-fav').onclick = () => {
+      const nowFav = HGStore.toggleFav(DATA.item);
+      syncFavButton();
+      showToast(nowFav ? '已加入我的收藏' : '已取消收藏');
+    };
+
+    $('#btn-prev').onclick = () => step(-1);
+    $('#btn-next').onclick = () => step(1);
+    $('#ctrl-prev').onclick = () => step(-1);
+    $('#ctrl-next').onclick = () => step(1);
+    $('#btn-h264').onclick = () => switchCodec('h264');
+    $('#btn-hevc').onclick = () => switchCodec('hevc');
+
+    document.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      const v = $('#video');
+      if (e.code === 'Space') { e.preventDefault(); v.paused ? v.play().catch(() => {}) : v.pause(); }
+      else if (e.key === 'ArrowLeft' && e.shiftKey) step(-1);
+      else if (e.key === 'ArrowRight' && e.shiftKey) step(1);
+      else if (e.key === 'ArrowLeft' && v) { v.currentTime = Math.max(0, v.currentTime - 5); }
+      else if (e.key === 'ArrowRight' && v) { v.currentTime = Math.min(v.duration || 0, v.currentTime + 5); }
+      else if (e.key === 'f' || e.key === 'F') $('#btn-fs').click();
+      else if (e.key === 'm' || e.key === 'M') $('#btn-mute').click();
     });
+
     bindControls();
     loadRelated(id);
-    loadEpisode(ep,false);
-  }catch(e){
-    $('#title').textContent='详情读取失败';
-    setPlayerStatus('详情读取失败：'+String(e.message||e),'bad');
+    loadEpisode(ep, false);
+  } catch (e) {
+    $('#title').textContent = '详情读取失败';
+    setPlayerStatus('详情读取失败：' + String(e.message || e), 'bad');
   }
 }
 init();

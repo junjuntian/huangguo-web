@@ -3,44 +3,45 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>排行榜 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261216a">
+<meta name="robots" content="noindex,nofollow">
+<title>排行榜 · 私人影院</title>
+<link rel="stylesheet" href="style.css?v=20261216c">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><a class="mark" href="index.html">黄</a><div><a class="home-link" href="index.html"><strong>黄果解析</strong></a><small>排行榜</small></div></div>
-  <nav class="top-nav">
-    <a href="index.html">全部剧集</a>
-    <a class="active" href="ranks.html">排行榜</a>
-    <a href="topics.html">专辑专题</a>
-    <a href="chigua.html">黄果吃瓜</a>
-    <a href="api.html">接口</a>
-    <a href="https://huangguoai.io" data-official-link target="_blank" rel="noreferrer">官方站 ↗</a>
-  </nav>
+<header class="nf-header">
+  <div class="nf-left">
+    <a class="nf-brand" href="index.html"><span class="nf-logo">H</span><span>私人影院</span></a>
+    <nav class="nf-nav">
+      <a href="index.html">首页</a>
+      <a class="active" href="ranks.html">排行榜</a>
+      <a href="topics.html">专题</a>
+      <a href="chigua.html">吃瓜</a>
+      <a href="index.html?view=fav">我的收藏</a>
+      <a href="index.html?view=his">观看历史</a>
+    </nav>
+  </div>
+  <div class="nf-right">
+    <button class="btn-logout" type="button" data-logout>退出</button>
+  </div>
 </header>
 
-<main>
-  <section class="hero compact">
-    <div class="eyebrow">RANKS · 排行榜</div>
-    <h1>榜单</h1>
-    <p>热播榜、推荐榜、潜力榜，每页 50 条。</p>
-  </section>
-
-  <section class="panel" id="sec-ranks">
-    <div class="panel-head">
-      <div><span class="section-label">RANKS</span><h2 id="heading">热播榜</h2></div>
+<main class="nf-main">
+  <section class="nf-section">
+    <div class="nf-sec-head">
+      <div class="nf-sec-title"><h2 id="heading">热播榜</h2></div>
       <div class="chips" id="rank-tabs"></div>
     </div>
     <div id="status" class="status">加载中…</div>
     <section id="grid" class="grid"></section>
     <div class="load-more" id="load-more"></div>
+    <div id="scroll-sentinel" style="height:2px"></div>
   </section>
 </main>
 
-<footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
+<footer>私人访问 · 仅限授权使用</footer>
 
-<script src="config.js?v=20261216a"></script>
-<script src="app.js?v=20261216a"></script>
+<script src="config.js?v=20261216c"></script>
+<script src="app.js?v=20261216c"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = { rank: 'hot', page: 0, pages: 1, total: 0, loading: false };
@@ -51,19 +52,24 @@ async function loadPage(reset) {
   if (!reset && STATE.page >= STATE.pages) return;
   STATE.loading = true;
   const grid = $('#grid');
-  setStatus($('#status'), '加载中…');
+  setStatus($('#status'), reset ? '加载中…' : '正在自动加载下一页…');
   try {
     const next = reset ? 1 : STATE.page + 1;
     const d = await api('/ranks/' + STATE.rank + '?page=' + next + '&size=' + PAGE_SIZE);
     const list = d.list || [];
     STATE.page = d.page || next;
-    STATE.pages = d.pagecount || 1;
+    STATE.pages = Math.max(d.pagecount || 1, list.length >= PAGE_SIZE ? STATE.page + 1 : STATE.page);
     STATE.total = d.total || list.length;
     if (reset) grid.innerHTML = '';
-    grid.insertAdjacentHTML('beforeend', gridHtml(list));
-    bindCards(grid);
-    setStatus($('#status'), `共 ${STATE.total} 条 · 已显示 ${grid.querySelectorAll('.card').length} 条 · 第 ${STATE.page}/${STATE.pages} 页`);
-    $('#load-more').innerHTML = STATE.page >= STATE.pages ? '<div class="done">已加载全部内容</div>' : '<button id="more">加载更多（50 条）</button>';
+    if (!list.length && reset) grid.innerHTML = '<div class="empty">暂无榜单内容</div>';
+    else if (list.length) {
+      grid.insertAdjacentHTML('beforeend', gridHtml(list));
+      bindCards(grid);
+    }
+    setStatus($('#status'), `共 ${STATE.total} 部 · 已加载 ${grid.querySelectorAll('.card').length} 部 · 第 ${STATE.page}/${STATE.pages} 页`);
+    $('#load-more').innerHTML = STATE.page >= STATE.pages || !list.length
+      ? '<div class="done">已加载全部内容</div>'
+      : '<button id="more" type="button">继续加载更多</button>';
     const more = $('#more');
     if (more) more.onclick = () => loadPage(false);
   } catch (e) {
@@ -74,13 +80,9 @@ async function loadPage(reset) {
 }
 function reset() { STATE.page = 0; STATE.pages = 1; loadPage(true); }
 
-window.addEventListener('scroll', () => {
-  if (STATE.loading || STATE.page >= STATE.pages) return;
-  if (window.innerHeight + window.scrollY >= document.body.offsetHeight - 700) loadPage(false);
-});
-
 chips($('#rank-tabs'), RANK_TABS, STATE.rank, (v) => { STATE.rank = v; $('#heading').textContent = RANK_LABEL[v] || v; reset(); });
 reset();
+observeInfiniteScroll($('#scroll-sentinel'), () => loadPage(false));
 </script>
 </body>
 </html>

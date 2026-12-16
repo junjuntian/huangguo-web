@@ -1,17 +1,208 @@
 #!/usr/bin/env node
-// 黄果解析站 · VPS Node.js 后端入口（零外部依赖，需 Node.js 18+）
-// 直接复用 worker/index.js 的 Web Fetch API 处理逻辑，所有配置通过环境变量传入。
+// 黄果解析站 · VPS Node.js 一体化网关（零外部依赖，需 Node.js 18+）
+// 功能：
+// 1. 单人私密账号密码鉴权（环境变量 AUTH_USER / AUTH_PASS），未登录拦截所有页面/静态文件/API；
+// 2. 极简无信息泄露登录页（/login），零站点名/Logo/注册入口，防爬虫探测；
+// 3. 登录按 IP 限流防爆破（连续失败 5 次锁定 15 分钟）+ 常量时间比对 + HttpOnly 签名 Cookie；
+// 4. 鉴权通过后复用 worker/index.js 处理 /api/* /media /raw /hls.js，并安全托管前端静态文件。
 
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
-import { webcrypto } from 'node:crypto';
+import crypto, { webcrypto } from 'node:crypto';
 import worker from '../worker/index.js';
 
-// Node.js 18 默认未全局挂载 WebCrypto，显式注入以兼容 worker/index.js 中的 crypto.subtle
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 8787);
+
+const AUTH_USER = (process.env.AUTH_USER || '').trim();
+const AUTH_PASS = (process.env.AUTH_PASS || '').trim();
+const AUTH_ENABLED = !!(AUTH_USER && AUTH_PASS);
+const AUTH_SECRET = (process.env.AUTH_SECRET || '').trim()
+  || crypto.createHash('sha256').update(`hg-session:${AUTH_USER}:${AUTH_PASS}`).digest('hex');
+const SESSION_COOKIE = 'sid_auth';
+const SESSION_TTL_SEC = Number(process.env.AUTH_TTL_SEC || 30 * 24 * 3600);
+
+// 登录防爆破：单 IP 连续失败 5 次锁定 15 分钟
+const MAX_FAILS = 5;
+const LOCK_MS = 15 * 60 * 1000;
+const loginAttempts = new Map();
+
+// 仅允许托管根目录白名单静态文件，彻底杜绝服务端源码/隐藏目录泄露
+const ALLOWED_STATIC = new Map([
+  ['/', { file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/index.html', { file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/play.html', { file: 'play.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/ranks.html', { file: 'ranks.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/topics.html', { file: 'topics.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/chigua.html', { file: 'chigua.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/api.html', { file: 'api.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
+  ['/play.css', { file: 'play.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
+  ['/app.js', { file: 'app.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=300' }],
+  ['/config.js', { file: 'config.js', type: 'application/javascript; charset=utf-8', cache: 'no-store' }]
+]);
+
+const BASE_SECURITY_HEADERS = {
+  'X-Robots-Tag': 'noindex, nofollow, noarchive',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer'
+};
+
+// 极简纯黑隐蔽登录页：零品牌名、零业务词、零注册入口、零外部资源依赖
+const STEALTH_LOGIN_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Sign In</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#0d0d0d;color:#f3f3f3;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+body{display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 50% 42%,#1c1c1c 0%,#0d0d0d 62%)}
+.card{width:100%;max-width:368px;background:rgba(24,24,24,.94);border:1px solid #2a2a2a;border-radius:12px;padding:36px 30px 32px;box-shadow:0 24px 64px rgba(0,0,0,.65)}
+.lock{width:34px;height:34px;margin:0 auto 14px;display:block;color:#8a8a8a}
+h1{font-size:22px;font-weight:600;text-align:center;margin-bottom:24px;letter-spacing:.2px;color:#fff}
+.field{margin-bottom:14px}
+input{width:100%;height:44px;padding:0 14px;background:#222;border:1px solid #333;border-radius:6px;color:#fff;font-size:14px;outline:none;transition:border-color .15s,background .15s}
+input::placeholder{color:#777}
+input:focus{border-color:#555;background:#262626}
+button{width:100%;height:44px;margin-top:8px;border:0;border-radius:6px;background:#e50914;color:#fff;font-size:15px;font-weight:600;cursor:pointer;transition:background .15s,opacity .15s}
+button:hover{background:#f6121d}
+button:disabled{opacity:.55;cursor:not-allowed}
+.err{min-height:20px;margin-top:12px;font-size:12.5px;color:#ff6b6b;text-align:center}
+</style>
+</head>
+<body>
+<main class="card">
+  <svg class="lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+    <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+  </svg>
+  <h1>Sign In</h1>
+  <form id="f" autocomplete="on">
+    <div class="field"><input id="u" name="username" type="text" placeholder="Username" autocomplete="username" required autofocus></div>
+    <div class="field"><input id="p" name="password" type="password" placeholder="Password" autocomplete="current-password" required></div>
+    <button id="b" type="submit">Continue</button>
+    <div class="err" id="e" role="alert"></div>
+  </form>
+</main>
+<script>
+const f=document.getElementById('f'),u=document.getElementById('u'),p=document.getElementById('p'),b=document.getElementById('b'),e=document.getElementById('e');
+f.addEventListener('submit',async(ev)=>{
+  ev.preventDefault();
+  e.textContent='';
+  b.disabled=true;
+  try{
+    const r=await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value.trim(),password:p.value})});
+    if(r.ok){
+      const next=new URLSearchParams(location.search).get('next')||'/';
+      location.replace(next.startsWith('/')&&!next.startsWith('//')?next:'/');
+      return;
+    }
+    const d=await r.json().catch(()=>({}));
+    e.textContent=d.error||'Invalid credentials';
+  }catch(_){
+    e.textContent='Connection error';
+  }finally{
+    b.disabled=false;
+  }
+});
+</script>
+</body>
+</html>`;
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function getClientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) return String(xff).split(',')[0].trim();
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function parseCookies(req) {
+  const raw = req.headers.cookie || '';
+  const out = {};
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function signSession(user, expSec) {
+  const payload = `${user}.${expSec}`;
+  const mac = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('base64url');
+  return `${payload}.${mac}`;
+}
+
+function verifySession(token) {
+  if (!token) return false;
+  const parts = String(token).split('.');
+  if (parts.length !== 3) return false;
+  const [user, expStr, mac] = parts;
+  if (!safeEqual(user, AUTH_USER)) return false;
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return false;
+  const expected = crypto.createHmac('sha256', AUTH_SECRET).update(`${user}.${expStr}`).digest('base64url');
+  return safeEqual(mac, expected);
+}
+
+function isAuthed(req) {
+  if (!AUTH_ENABLED) return true;
+  const cookies = parseCookies(req);
+  return verifySession(cookies[SESSION_COOKIE]);
+}
+
+function isSecureRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function writeJson(res, status, obj, extraHeaders = {}) {
+  res.writeHead(status, {
+    ...BASE_SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  });
+  res.end(JSON.stringify(obj));
+}
+
+function writeLoginPage(res, status = 200) {
+  res.writeHead(status, {
+    ...BASE_SECURITY_HEADERS,
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(STEALTH_LOGIN_HTML);
+}
+
+async function readBody(req, limitBytes = 1024 * 64) {
+  if (req.method === 'GET' || req.method === 'HEAD') return undefined;
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > limitBytes) throw new Error('Payload too large');
+    chunks.push(chunk);
+  }
+  return chunks.length ? Buffer.concat(chunks) : undefined;
+}
 
 function buildRequestUrl(req) {
   const proto = (req.headers['x-forwarded-proto'] || 'http').toString().split(',')[0].trim();
@@ -19,50 +210,153 @@ function buildRequestUrl(req) {
   return `${proto}://${host}${req.url || '/'}`;
 }
 
-async function readBody(req) {
-  if (req.method === 'GET' || req.method === 'HEAD') return undefined;
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  return chunks.length ? Buffer.concat(chunks) : undefined;
+function isBackendPath(pathname) {
+  return pathname === '/hls.js' || pathname === '/media' || pathname === '/raw' || pathname === '/api' || pathname.startsWith('/api/');
 }
 
 const server = http.createServer(async (req, res) => {
   try {
-    const url = buildRequestUrl(req);
-    const headers = new Headers();
-    for (const [k, v] of Object.entries(req.headers)) {
-      if (v === undefined) continue;
-      if (Array.isArray(v)) headers.set(k, v.join(', '));
-      else headers.set(k, v);
-    }
+    const reqUrl = new URL(buildRequestUrl(req));
+    const pathname = reqUrl.pathname;
 
-    const body = await readBody(req);
-    const webReq = new Request(url, {
-      method: req.method || 'GET',
-      headers,
-      body
-    });
-
-    const webRes = await worker.fetch(webReq, process.env);
-    res.statusCode = webRes.status;
-    webRes.headers.forEach((value, key) => {
-      res.setHeader(key, value);
-    });
-
-    if (!webRes.body) {
-      res.end();
+    // 1. 认证端点
+    if (pathname === '/login') {
+      if (isAuthed(req)) {
+        res.writeHead(302, { ...BASE_SECURITY_HEADERS, Location: '/' });
+        res.end();
+        return;
+      }
+      writeLoginPage(res, 200);
       return;
     }
 
-    Readable.fromWeb(webRes.body).pipe(res);
+    if (pathname === '/auth/login' && req.method === 'POST') {
+      if (!AUTH_ENABLED) {
+        writeJson(res, 200, { ok: true });
+        return;
+      }
+      const ip = getClientIp(req);
+      const now = Date.now();
+      const rec = loginAttempts.get(ip) || { fails: 0, lockUntil: 0 };
+      if (rec.lockUntil > now) {
+        writeJson(res, 429, { error: 'Too many attempts. Try again later.' });
+        return;
+      }
+
+      const raw = await readBody(req, 4096);
+      let payload = {};
+      try { payload = JSON.parse(raw ? raw.toString('utf8') : '{}'); } catch {}
+      const u = String(payload.username || '').trim();
+      const p = String(payload.password || '');
+
+      const okUser = safeEqual(u, AUTH_USER);
+      const okPass = safeEqual(p, AUTH_PASS);
+      if (!okUser || !okPass) {
+        rec.fails += 1;
+        if (rec.fails >= MAX_FAILS) {
+          rec.lockUntil = now + LOCK_MS;
+          rec.fails = 0;
+        }
+        loginAttempts.set(ip, rec);
+        // 统一延迟 250ms 降低在线爆破速率
+        await new Promise((r) => setTimeout(r, 250));
+        writeJson(res, 401, { error: 'Invalid credentials' });
+        return;
+      }
+
+      loginAttempts.delete(ip);
+      const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SEC;
+      const token = signSession(AUTH_USER, exp);
+      const cookieParts = [
+        `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+        'Path=/',
+        'HttpOnly',
+        'SameSite=Lax',
+        `Max-Age=${SESSION_TTL_SEC}`
+      ];
+      if (isSecureRequest(req)) cookieParts.push('Secure');
+      writeJson(res, 200, { ok: true }, { 'Set-Cookie': cookieParts.join('; ') });
+      return;
+    }
+
+    if (pathname === '/auth/logout' && req.method === 'POST') {
+      const cookieParts = [
+        `${SESSION_COOKIE}=`,
+        'Path=/',
+        'HttpOnly',
+        'SameSite=Lax',
+        'Max-Age=0'
+      ];
+      if (isSecureRequest(req)) cookieParts.push('Secure');
+      writeJson(res, 200, { ok: true }, { 'Set-Cookie': cookieParts.join('; ') });
+      return;
+    }
+
+    if (pathname === '/auth/status' && req.method === 'GET') {
+      writeJson(res, 200, { authenticated: isAuthed(req), authEnabled: AUTH_ENABLED });
+      return;
+    }
+
+    // 2. 全局鉴权拦截：未登录不暴露任何 HTML/JS/CSS/API 信息
+    if (!isAuthed(req)) {
+      if (isBackendPath(pathname) || pathname.endsWith('.js') || pathname.endsWith('.css') || pathname.endsWith('.json')) {
+        writeJson(res, 401, {});
+        return;
+      }
+      // 浏览器页面访问直接渲染极简无信息登录页（不跳转暴露路径）
+      writeLoginPage(res, 200);
+      return;
+    }
+
+    // 3. 后端业务接口（复用 worker/index.js）
+    if (isBackendPath(pathname)) {
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (v === undefined) continue;
+        if (Array.isArray(v)) headers.set(k, v.join(', '));
+        else headers.set(k, v);
+      }
+      const body = await readBody(req, 1024 * 512);
+      const webReq = new Request(reqUrl.href, {
+        method: req.method || 'GET',
+        headers,
+        body
+      });
+      const webRes = await worker.fetch(webReq, process.env);
+      res.statusCode = webRes.status;
+      for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) res.setHeader(k, v);
+      webRes.headers.forEach((value, key) => res.setHeader(key, value));
+      if (!webRes.body) {
+        res.end();
+        return;
+      }
+      Readable.fromWeb(webRes.body).pipe(res);
+      return;
+    }
+
+    // 4. 白名单前端静态文件托管
+    const staticEntry = ALLOWED_STATIC.get(pathname);
+    if (staticEntry && (req.method === 'GET' || req.method === 'HEAD')) {
+      const fullPath = path.join(ROOT_DIR, staticEntry.file);
+      const content = await fs.promises.readFile(fullPath);
+      res.writeHead(200, {
+        ...BASE_SECURITY_HEADERS,
+        'Content-Type': staticEntry.type,
+        'Cache-Control': staticEntry.cache,
+        'Content-Length': content.length
+      });
+      res.end(req.method === 'HEAD' ? undefined : content);
+      return;
+    }
+
+    res.writeHead(404, { ...BASE_SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
   } catch (err) {
-    res.statusCode = 502;
-    res.setHeader('content-type', 'application/json;charset=utf-8');
-    res.end(JSON.stringify({ error: String((err && err.message) || err) }));
+    writeJson(res, 502, { error: String((err && err.message) || err) });
   }
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[huangguo-web] Node backend listening on http://${HOST}:${PORT}`);
-  console.log(`[huangguo-web] SITE_URL=${process.env.SITE_URL || 'https://huangguoai.io'}`);
+  console.log(`[huangguo-web] Server listening on http://${HOST}:${PORT}`);
+  console.log(`[huangguo-web] SITE_URL=${process.env.SITE_URL || 'https://huangguoai.io'} AUTH=${AUTH_ENABLED ? 'ON' : 'OFF'}`);
 });

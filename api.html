@@ -3,76 +3,62 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>接口列表 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261216a">
+<meta name="robots" content="noindex,nofollow">
+<title>接口诊断 · 私人影院</title>
+<link rel="stylesheet" href="style.css?v=20261216c">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><a class="mark" href="index.html">黄</a><div><a class="home-link" href="index.html"><strong>黄果解析</strong></a><small>接口列表</small></div></div>
-  <nav class="top-nav">
-    <a href="index.html">全部剧集</a>
-    <a href="ranks.html">排行榜</a>
-    <a href="topics.html">专辑专题</a>
-    <a href="chigua.html">黄果吃瓜</a>
-    <a class="active" href="api.html">接口</a>
-    <a href="https://huangguoai.io" data-official-link target="_blank" rel="noreferrer">官方站 ↗</a>
-  </nav>
+<header class="nf-header">
+  <div class="nf-left">
+    <a class="nf-brand" href="index.html"><span class="nf-logo">H</span><span>私人影院</span></a>
+    <nav class="nf-nav">
+      <a href="index.html">首页</a>
+      <a href="ranks.html">排行榜</a>
+      <a href="topics.html">专题</a>
+      <a href="chigua.html">吃瓜</a>
+      <a class="active" href="api.html">接口</a>
+    </nav>
+  </div>
+  <div class="nf-right">
+    <button class="btn-logout" type="button" data-logout>退出</button>
+  </div>
 </header>
 
-<main>
-  <section class="hero compact">
-    <div class="eyebrow">API · 接口列表</div>
-    <h1>可用接口</h1>
-    <p>Cloudflare Worker 提供的全部接口。点击任一行可直接在新标签打开测试。</p>
-  </section>
-
-  <section class="panel">
-    <div class="panel-head"><div><span class="section-label">ENDPOINTS</span><h2>接口一览</h2></div></div>
-    <div class="api-list" id="api-list"></div>
-  </section>
-
-  <section class="panel">
-    <div class="panel-head"><div><span class="section-label">SOURCE</span><h2>数据源说明</h2></div></div>
-    <ul class="notes">
-      <li>优先使用黄果官方 JSON 接口，HTML 抓取仅作兜底，响应中的 <code>source</code> 字段标明来源。</li>
-      <li>封面为 AES-CBC 加密的原始二进制，由 <code>/media</code> 解密后返回。</li>
-      <li>m3u8 为 AES-128 加密切片，由 <code>/raw</code> 代理并重写分片与密钥地址。</li>
-      <li>浏览器不支持原生 HLS，播放器库由 <code>/hls.js</code> 代理提供。</li>
-    </ul>
+<main class="nf-main">
+  <section class="nf-section">
+    <div class="nf-sec-head"><div class="nf-sec-title"><h2>接口一览</h2></div></div>
+    <div id="api-list"></div>
   </section>
 </main>
 
-<footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
+<footer>私人访问 · 仅限授权使用</footer>
 
-<script src="config.js?v=20261216a"></script>
-<script src="app.js?v=20261216a"></script>
+<script src="config.js?v=20261216c"></script>
+<script src="app.js?v=20261216c"></script>
 <script>
 const SOURCE_DOCS = [
-  ["GET", "/api/videos/category/{tid}?page=1&size=50", "\u5206\u7c7b\u5217\u8868\uff0c\u6d4f\u89c8\u5668\u76f4\u8fde"],
-  ["GET", "/api/videos/{id}", "\u8be6\u60c5\u4e0e\u5267\u96c6\u6570\uff0c\u6d4f\u89c8\u5668\u76f4\u8fde"],
-  ["GET", "/api/topics", "\u4e13\u8f91\u8bdd\u9898\u5217\u8868\uff0c\u6d4f\u89c8\u5668\u76f4\u8fde"],
-  ["GET", "/api/posts?cate=all&page=1&size=50", "\u9ec4\u679c\u5403\u74dc\uff0c\u6d4f\u89c8\u5668\u76f4\u8fde"],
-  ["GET", "/api/search?q={kw}&page=1&size=50", "\u641c\u7d22\uff0c\u6d4f\u89c8\u5668\u76f4\u8fde"],
-  ["GET", "/api/ranks/{type}?page=1&size=20", "\u6392\u884c\u699c\uff0c\u6d4f\u89c8\u5668\u76f4\u8fde"],
-  ["POST", "/api/playback/request", "dx150 \u52a0\u5bc6\u901a\u9053\uff0c\u62e6\u622a\u975e\u6e90\u7ad9 Origin"]
+  ["GET", "/api/videos/category/{tid}?page=1&size=50", "分类列表（浏览器直连）"],
+  ["GET", "/api/videos/{id}", "详情与剧集列表（浏览器直连）"],
+  ["GET", "/api/topics", "专辑话题列表（浏览器直连）"],
+  ["GET", "/api/posts?cate=all&page=1&size=50", "吃瓜列表（浏览器直连）"],
+  ["GET", "/api/search?q={kw}&page=1&size=50", "搜索（浏览器直连）"],
+  ["GET", "/api/ranks/{type}?page=1&size=20", "排行榜（浏览器直连）"]
 ];
 const WORKER_DOCS = [
-  ["GET", "/api/play?url={pageUrl}&ep={n}", "\u53d6 m3u8 \u64ad\u653e\u5730\u5740\uff0c\u4ec5\u6b64\u4e00\u9879\u7ecf Worker"],
-  ["GET", "/media?url={cover}", "\u5c01\u9762 AES-CBC \u89e3\u5bc6\u515c\u5e95"],
-  ["GET", "/raw?url={m3u8}", "HLS \u5206\u7247\u4ee3\u7406\u515c\u5e95"],
-  ["GET", "/hls.js", "\u64ad\u653e\u5668\u5e93\u4ee3\u7406"]
+  ["GET", "/api/", "服务探活与配置摘要"],
+  ["GET", "/api/play?url={pageUrl}&ep={n}", "dx150 加密播放地址解析"],
+  ["GET", "/media?url={cover}", "封面 AES-CBC 解密兜底"],
+  ["GET", "/raw?url={m3u8}", "HLS 分片代理兜底"]
 ];
 const list = document.getElementById("api-list");
-const SRC = SITE;
-const WK = WORKER;
 function row(prefix, d) {
   const href = prefix + d[1].replace(/\{.*?\}/g, "");
   return `<a class="api-row" href="${esc(href)}" target="_blank" rel="noreferrer"><span class="m">${d[0]}</span><code>${esc(d[1])}</code><span class="d">${esc(d[2])}</span></a>`;
 }
-list.innerHTML = "<div class=\"api-group\">\u6e90\u7ad9\u76f4\u8fde\uff0c\u4e0d\u6d88\u8017 Worker \u989d\u5ea6</div>"
-  + SOURCE_DOCS.map((d) => row(SRC, d)).join("")
-  + "<div class=\"api-group\">\u7ecf Worker\uff0c\u53ea\u6709\u64ad\u653e\u4e0e\u89e3\u5bc6</div>"
-  + WORKER_DOCS.map((d) => row(WK, d)).join("");
+list.innerHTML = '<div class="api-group">源站直连</div>'
+  + SOURCE_DOCS.map((d) => row(SITE, d)).join('')
+  + '<div class="api-group">自有后端接口</div>'
+  + WORKER_DOCS.map((d) => row(WORKER, d)).join('');
 </script>
 </body>
 </html>

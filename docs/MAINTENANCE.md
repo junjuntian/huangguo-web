@@ -96,7 +96,13 @@ git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
 
 默认读取上游 class 分类，也可设置 categories 数组（id、name）。列表按上游页长分页，搜索使用 wd，分类使用 t，详情使用 ids。多线路按原顺序分组显示在线性选集列表中，集名前显示线路名。健康检查仅验证列表。上线后还需抽测播放清单与实际分片。
 
-回归测试运行 `node scripts/test-maccms.mjs`、`node scripts/test-custom-channels.mjs`、`node scripts/test-chengguo.mjs` 和 `node scripts/test-content-filter.mjs`。
+回归测试运行 `node scripts/test-auth-admin.mjs`、`node scripts/test-maccms.mjs`、`node scripts/test-custom-channels.mjs`、`node scripts/test-chengguo.mjs` 和 `node scripts/test-content-filter.mjs`。
+
+### 多用户账户管理后台（`/admin.html`）
+
+- 仅管理员（`AUTH_USER` / `AUTH_PASS`）登录后在导航栏可见「账户管理」入口；普通朋友账号完全看不到入口，直访 `/admin.html` 或 `/api/admin/*` 一律返回 `403`。
+- 功能：新建账户（支持一键生成 12 位强密码）、一次性分享文案复制（访问地址/账号/密码）、修改备注、重设密码、启用/禁用、删除，并记录最近登录时间与 IP。
+- 安全与会话：密码使用 Node 原生 `scrypt` + 随机盐哈希存储于 `AUTH_USERS_FILE`（生产默认 `/var/lib/huangguo-web/users.json`，权限 `0600`，绝不入 Git）；所有朋友账号同样享 400 天滑动续期永久登录；执行禁用、删除或重设密码后递增 `tokenVersion`，旧设备立即被踢下线。
 
 ### 内容过滤（黄果短剧 & 橙果短剧）
 

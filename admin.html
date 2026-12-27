@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>账户管理 · 私人影院</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261216e">
+<link rel="stylesheet" href="style.css?v=20261216c">
+<style>
+.adm-tip{font-size:13px;color:var(--muted);margin-bottom:18px;line-height:1.6}
+.adm-card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:20px;margin-bottom:22px}
+.adm-card h3{font-size:16px;font-weight:700;margin-bottom:14px}
+.adm-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end}
+.adm-field{display:flex;flex-direction:column;gap:6px}
+.adm-field label{font-size:12px;color:var(--muted)}
+.adm-input-row{display:flex;gap:8px}
+.adm-field input{
+  width:100%;height:40px;padding:0 12px;border-radius:6px;
+  border:1px solid #333;background:#141414;color:#fff;font-size:13.5px;outline:none;
+}
+.adm-field input:focus{border-color:rgba(255,255,255,.45)}
+.adm-btn{
+  height:40px;padding:0 16px;border-radius:6px;border:1px solid var(--line);
+  background:#282828;color:#fff;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;
+  transition:background .15s,border-color .15s;
+}
+.adm-btn:hover:not(:disabled){background:#363636;border-color:rgba(255,255,255,.35)}
+.adm-btn:disabled{opacity:.4;cursor:not-allowed}
+.adm-btn.primary{background:var(--accent);border-color:var(--accent)}
+.adm-btn.primary:hover:not(:disabled){background:var(--accent-hover)}
+.adm-btn.danger:hover:not(:disabled){background:rgba(229,9,20,.25);border-color:var(--accent);color:#ff8a8a}
+.adm-btn.sm{height:30px;padding:0 10px;font-size:12px;font-weight:500}
+
+.share-box{
+  display:none;background:rgba(229,9,20,.08);border:1px solid rgba(229,9,20,.45);
+  border-radius:10px;padding:18px 20px;margin-bottom:22px;
+}
+.share-box.show{display:block}
+.share-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:12px}
+.share-head strong{font-size:15px;color:#fff}
+.share-pre{
+  background:#111;border:1px solid var(--line);border-radius:6px;padding:12px 14px;
+  font:13px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;color:#f3f3f3;white-space:pre-wrap;
+  word-break:break-all;margin-bottom:12px;
+}
+.share-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.adm-msg{min-height:20px;margin-top:10px;font-size:13px;color:#4ade80}
+.adm-msg.err{color:#ff6b6b}
+
+.adm-table-wrap{overflow-x:auto}
+.adm-table{width:100%;border-collapse:collapse;font-size:13px}
+.adm-table th,.adm-table td{padding:12px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.adm-table th{color:var(--muted);font-weight:600;font-size:12px;white-space:nowrap}
+.adm-table tr:last-child td{border-bottom:0}
+.badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap}
+.badge.admin{background:rgba(229,9,20,.22);color:#ff7b7b;border:1px solid rgba(229,9,20,.45)}
+.badge.user{background:rgba(255,255,255,.1);color:#e5e5e5;border:1px solid var(--line)}
+.badge.ok{background:rgba(74,222,128,.14);color:#4ade80;border:1px solid rgba(74,222,128,.35)}
+.badge.off{background:rgba(163,163,163,.14);color:#a3a3a3;border:1px solid rgba(163,163,163,.3)}
+.adm-ops{display:flex;gap:6px;flex-wrap:wrap}
+.adm-sub{font-size:11.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header class="nf-header">
+  <div class="nf-left">
+    <a class="nf-brand" href="index.html"><span class="nf-logo">H</span><span>私人影院</span></a>
+    <nav class="nf-nav">
+      <a href="index.html">首页</a>
+      <a href="ranks.html">排行榜</a>
+      <a href="topics.html">专题</a>
+      <a href="index.html?view=fav">我的收藏</a>
+      <a href="index.html?view=his">观看历史</a>
+    </nav>
+  </div>
+  <div class="nf-right">
+    <button class="btn-logout" type="button" data-logout>退出</button>
+  </div>
+</header>
+
+<main class="nf-main">
+  <section class="nf-section">
+    <div class="nf-sec-head">
+      <div class="nf-sec-title">
+        <h2>账户管理</h2>
+        <span class="nf-sec-sub" id="user-count">加载中…</span>
+      </div>
+      <a class="btn-ghost" href="index.html">← 返回首页</a>
+    </div>
+    <p class="adm-tip">仅管理员可见。新建的朋友账号默认永久有效，可在下方随时改备注、重设密码、禁用或删除；执行<strong>禁用 / 删除 / 重设密码</strong>后，该账号所有已登录设备将<strong>立即下线</strong>。服务端仅保存 scrypt 密码哈希，不保存明文密码。</p>
+
+    <!-- 一次性分享卡片 -->
+    <div class="share-box" id="share-box">
+      <div class="share-head">
+        <strong id="share-title">账户已创建，请复制发送给朋友（关闭后不再显示明文密码）</strong>
+        <button class="adm-btn sm" type="button" id="share-close">关闭</button>
+      </div>
+      <pre class="share-pre" id="share-text"></pre>
+      <div class="share-actions">
+        <button class="adm-btn primary sm" type="button" id="share-copy">复制分享文案</button>
+        <span class="adm-sub" id="share-copy-status"></span>
+      </div>
+    </div>
+
+    <!-- 新建账户 -->
+    <div class="adm-card">
+      <h3>新建账户</h3>
+      <form class="adm-form" id="create-form">
+        <div class="adm-field">
+          <label for="new-user">用户名（2–32 位字母/数字/._-）</label>
+          <input id="new-user" type="text" placeholder="例如：xiaoming" autocomplete="off" required>
+        </div>
+        <div class="adm-field">
+          <label for="new-note">备注名（选填）</label>
+          <input id="new-note" type="text" placeholder="例如：朋友小明" autocomplete="off" maxlength="80">
+        </div>
+        <div class="adm-field">
+          <label for="new-pass">密码（留空则自动生成 12 位强密码）</label>
+          <div class="adm-input-row">
+            <input id="new-pass" type="text" placeholder="6–64 位或点击右侧随机生成" autocomplete="new-password">
+            <button class="adm-btn" type="button" id="btn-gen">随机生成</button>
+          </div>
+        </div>
+        <div>
+          <button class="adm-btn primary" type="submit" id="btn-create" style="width:100%">创建账户</button>
+        </div>
+      </form>
+      <div class="adm-msg" id="form-msg"></div>
+    </div>
+
+    <!-- 账户列表 -->
+    <div class="adm-card">
+      <h3>现有账户</h3>
+      <div class="adm-table-wrap">
+        <table class="adm-table">
+          <thead>
+            <tr>
+              <th>用户名</th>
+              <th>角色</th>
+              <th>备注</th>
+              <th>状态</th>
+              <th>最近登录</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="user-tbody">
+            <tr><td colspan="6" class="adm-sub">加载中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>私人访问 · 仅限授权使用</footer>
+
+<script src="config.js?v=20261227b"></script>
+<script src="app.js?v=20261227b"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const PWD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#%!';
+
+function genPwd(len = 12) {
+  const arr = new Uint8Array(len * 2);
+  crypto.getRandomValues(arr);
+  let out = '';
+  for (let i = 0; i < len; i++) out += PWD_CHARS[arr[i] % PWD_CHARS.length];
+  return out;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function showMsg(text, isErr) {
+  const el = $('#form-msg');
+  el.textContent = text || '';
+  el.className = 'adm-msg' + (isErr ? ' err' : '');
+}
+
+function showShareBox(title, username, password, note) {
+  $('#share-title').textContent = title;
+  const lines = [
+    `访问地址：${location.origin}`,
+    `账号：${username}`,
+    `密码：${password}`
+  ];
+  if (note) lines.push(`备注：${note}`);
+  $('#share-text').textContent = lines.join('\n');
+  $('#share-copy-status').textContent = '';
+  $('#share-box').classList.add('show');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+$('#share-close').onclick = () => {
+  $('#share-box').classList.remove('show');
+  $('#share-text').textContent = '';
+};
+
+$('#share-copy').onclick = async () => {
+  const text = $('#share-text').textContent;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    $('#share-copy-status').textContent = '已复制到剪贴板';
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    $('#share-copy-status').textContent = '已复制到剪贴板';
+  }
+};
+
+$('#btn-gen').onclick = () => {
+  $('#new-pass').value = genPwd(12);
+};
+
+async function apiJson(url, options) {
+  const r = await fetch(url, options);
+  if (r.status === 401) { location.replace('/login'); throw new Error('需要重新登录'); }
+  if (r.status === 403) { throw new Error('仅管理员可执行此操作'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+async function loadUsers() {
+  const tbody = $('#user-tbody');
+  try {
+    const data = await apiJson('/api/admin/users');
+    const users = Array.isArray(data.users) ? data.users : [];
+    $('#user-count').textContent = `共 ${users.length} 个账户`;
+    tbody.innerHTML = users.map((u) => {
+      const isAdmin = u.role === 'admin' || u.managedByEnv;
+      const roleBadge = isAdmin ? '<span class="badge admin">管理员</span>' : '<span class="badge user">普通用户</span>';
+      const statusBadge = u.enabled !== false ? '<span class="badge ok">正常</span>' : '<span class="badge off">已禁用</span>';
+      const loginInfo = u.lastLoginAt
+        ? `<div>${esc(fmtDate(u.lastLoginAt))}</div><div class="adm-sub">${esc(u.lastLoginIp || '')}</div>`
+        : '<span class="adm-sub">从未登录</span>';
+      const ops = isAdmin
+        ? '<span class="adm-sub">环境变量托管</span>'
+        : `<div class="adm-ops">
+            <button class="adm-btn sm" type="button" data-act="note" data-user="${esc(u.username)}" data-note="${esc(u.note || '')}">改备注</button>
+            <button class="adm-btn sm" type="button" data-act="pwd" data-user="${esc(u.username)}" data-note="${esc(u.note || '')}">重设密码</button>
+            <button class="adm-btn sm" type="button" data-act="toggle" data-user="${esc(u.username)}" data-enabled="${u.enabled !== false ? '1' : '0'}">${u.enabled !== false ? '禁用' : '启用'}</button>
+            <button class="adm-btn sm danger" type="button" data-act="del" data-user="${esc(u.username)}">删除</button>
+          </div>`;
+      return `<tr>
+        <td><strong>${esc(u.username)}</strong>${u.createdAt ? `<div class="adm-sub">创建于 ${esc(fmtDate(u.createdAt))}</div>` : ''}</td>
+        <td>${roleBadge}</td>
+        <td>${esc(u.note || '—')}</td>
+        <td>${statusBadge}</td>
+        <td>${loginInfo}</td>
+        <td>${ops}</td>
+      </tr>`;
+    }).join('');
+    bindRowActions();
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" class="adm-msg err">${esc(err.message)}</td></tr>`;
+  }
+}
+
+function bindRowActions() {
+  document.querySelectorAll('#user-tbody button[data-act]').forEach((btn) => {
+    btn.onclick = async () => {
+      const act = btn.dataset.act;
+      const username = btn.dataset.user;
+      try {
+        if (act === 'note') {
+          const next = prompt(`修改 ${username} 的备注名：`, btn.dataset.note || '');
+          if (next === null) return;
+          await apiJson(`/api/admin/users/${encodeURIComponent(username)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ note: next })
+          });
+          showMsg(`已更新 ${username} 的备注`);
+          loadUsers();
+        } else if (act === 'pwd') {
+          const suggested = genPwd(12);
+          const next = prompt(`输入 ${username} 的新密码（6–64 位，直接确定使用随机强密码）：`, suggested);
+          if (next === null) return;
+          const res = await apiJson(`/api/admin/users/${encodeURIComponent(username)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: next })
+          });
+          showShareBox(`${username} 密码已重置（旧设备已立即下线）`, username, res.password || next, btn.dataset.note || '');
+          showMsg(`已重置 ${username} 的密码，旧会话已失效`);
+          loadUsers();
+        } else if (act === 'toggle') {
+          const curEnabled = btn.dataset.enabled === '1';
+          const nextEnabled = !curEnabled;
+          if (!nextEnabled && !confirm(`确定禁用账户「${username}」吗？禁用后其已登录设备将立即下线。`)) return;
+          await apiJson(`/api/admin/users/${encodeURIComponent(username)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: nextEnabled })
+          });
+          showMsg(nextEnabled ? `已启用 ${username}` : `已禁用 ${username}，其旧会话已失效`);
+          loadUsers();
+        } else if (act === 'del') {
+          if (!confirm(`确定永久删除账户「${username}」吗？删除后无法恢复，且已登录设备将立即下线。`)) return;
+          await apiJson(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+          showMsg(`已删除账户 ${username}`);
+          loadUsers();
+        }
+      } catch (err) {
+        showMsg(err.message, true);
+      }
+    };
+  });
+}
+
+$('#create-form').onsubmit = async (e) => {
+  e.preventDefault();
+  showMsg('');
+  const btn = $('#btn-create');
+  const username = $('#new-user').value.trim();
+  const note = $('#new-note').value.trim();
+  const password = $('#new-pass').value;
+  btn.disabled = true;
+  try {
+    const res = await apiJson('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, note, password })
+    });
+    $('#new-user').value = '';
+    $('#new-note').value = '';
+    $('#new-pass').value = '';
+    showShareBox(`账户 ${res.user.username} 已创建，请复制分享给朋友（关闭后不再显示明文）`, res.user.username, res.password, res.user.note);
+    showMsg(`成功创建账户 ${res.user.username}`);
+    loadUsers();
+  } catch (err) {
+    showMsg(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+loadUsers();
+</script>
+</body>
+</html>

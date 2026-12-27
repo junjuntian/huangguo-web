@@ -562,6 +562,7 @@ function bootCoverObserver() {
   document.querySelectorAll('a[data-official-link]').forEach((a) => { a.href = SITE; });
   document.querySelectorAll('[data-logout]').forEach((btn) => { btn.onclick = logout; });
   bootCustomChannelNav();
+  bootAdminNav();
   const scan = (node) => {
     if (!node || node.nodeType !== 1) return;
     hydrateCovers(node);
@@ -578,6 +579,25 @@ function bootCoverObserver() {
   });
   mo.observe(document.body, { childList: true, subtree: true });
   hydrateCovers(document.body);
+}
+
+// 仅管理员登录时在导航栏显示「账户管理」入口
+async function bootAdminNav() {
+  const nav = document.querySelector('.nf-nav');
+  if (!nav || nav.dataset.adminNavLoaded) return;
+  nav.dataset.adminNavLoaded = '1';
+  try {
+    const r = await fetch('/auth/status', { headers: { Accept: 'application/json' } });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!d || !d.authenticated || d.role !== 'admin') return;
+    const a = document.createElement('a');
+    a.href = 'admin.html';
+    a.textContent = '账户管理';
+    const isAdminPage = /\/admin(?:\.html)?$/i.test(location.pathname);
+    a.className = 'nav-admin-link' + (isAdminPage ? ' active' : '');
+    nav.appendChild(a);
+  } catch (e) {}
 }
 
 // 动态加载已启用的自定义频道独立按钮（与主站导航分离）

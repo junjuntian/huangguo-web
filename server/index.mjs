@@ -14,6 +14,7 @@ import { Readable } from 'node:stream';
 import crypto, { webcrypto } from 'node:crypto';
 import worker from '../worker/index.js';
 import { createChannelManager } from './channels/manager.mjs';
+import { createUserStore } from './auth/userStore.mjs';
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 const channelManager = createChannelManager(process.env);
@@ -32,6 +33,12 @@ const AUTH_SECRET = (process.env.AUTH_SECRET || '').trim()
 const SESSION_COOKIE = 'sid_auth';
 // 浏览器 Cookie Max-Age 上限为 400 天（34560000 秒）；配合每次访问自动滑动续期，实现事实上的永久登录
 const SESSION_TTL_SEC = Number(process.env.AUTH_TTL_SEC || 400 * 24 * 3600);
+const AUTH_USERS_FILE = (process.env.AUTH_USERS_FILE || '/var/lib/huangguo-web/users.json').trim();
+const userStore = createUserStore({
+  filePath: AUTH_USERS_FILE,
+  adminUser: AUTH_USER,
+  adminPass: AUTH_PASS
+});
 
 // 登录防爆破：单 IP 连续失败 5 次锁定 15 分钟
 const MAX_FAILS = 5;
@@ -48,6 +55,8 @@ const ALLOWED_STATIC = new Map([
   ['/channels.html', { file: 'channels.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/channel-play.html', { file: 'channel-play.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/api.html', { file: 'api.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
+  ['/admin.html', { file: 'admin.html', type: 'text/html; charset=utf-8', cache: 'no-store', adminOnly: true }],
+  ['/admin', { file: 'admin.html', type: 'text/html; charset=utf-8', cache: 'no-store', adminOnly: true }],
   ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/play.css', { file: 'play.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/app.js', { file: 'app.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=300' }],
@@ -151,33 +160,53 @@ function parseCookies(req) {
   return out;
 }
 
-function signSession(user) {
-  const payload = `perm.${user}`;
+function signSession(user, tokenVersion = 0) {
+  const payload = `v2.${user}.${Number(tokenVersion) || 0}`;
   const mac = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('base64url');
   return `${payload}.${mac}`;
 }
 
-function verifySession(token) {
-  if (!token) return false;
+function getSession(req) {
+  if (!AUTH_ENABLED) return { username: AUTH_USER || 'admin', role: 'admin', tokenVersion: 0 };
+  const cookies = parseCookies(req);
+  const token = cookies[SESSION_COOKIE];
+  if (!token) return null;
   const parts = String(token).split('.');
-  if (parts.length !== 3) return false;
-  // 兼容永久签名（perm.<user>.<mac>）与旧版带时间戳签名（<user>.<exp>.<mac>）
-  if (parts[0] === 'perm') {
-    const [, user, mac] = parts;
-    if (!safeEqual(user, AUTH_USER)) return false;
-    const expected = crypto.createHmac('sha256', AUTH_SECRET).update(`perm.${user}`).digest('base64url');
-    return safeEqual(mac, expected);
+
+  // 新版多用户会话：v2.<username>.<tokenVersion>.<mac>
+  if (parts.length === 4 && parts[0] === 'v2') {
+    const [, user, verStr, mac] = parts;
+    if (!/^\d+$/.test(verStr)) return null;
+    const expected = crypto.createHmac('sha256', AUTH_SECRET).update(`v2.${user}.${verStr}`).digest('base64url');
+    if (!safeEqual(mac, expected)) return null;
+    return userStore.verifyUserSession(user, Number(verStr));
   }
-  const [user, expStr, mac] = parts;
-  if (!safeEqual(user, AUTH_USER)) return false;
-  const exp = Number(expStr);
-  if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return false;
-  const expected = crypto.createHmac('sha256', AUTH_SECRET).update(`${user}.${expStr}`).digest('base64url');
-  return safeEqual(mac, expected);
+
+  // 向下兼容旧版管理员永久签名（perm.<user>.<mac>）
+  if (parts.length === 3 && parts[0] === 'perm') {
+    const [, user, mac] = parts;
+    if (!safeEqual(user, AUTH_USER)) return null;
+    const expected = crypto.createHmac('sha256', AUTH_SECRET).update(`perm.${user}`).digest('base64url');
+    return safeEqual(mac, expected) ? { username: AUTH_USER, role: 'admin', tokenVersion: 0 } : null;
+  }
+
+  // 向下兼容更早期的带过期时间管理员签名（<user>.<exp>.<mac>）
+  if (parts.length === 3) {
+    const [user, expStr, mac] = parts;
+    if (!safeEqual(user, AUTH_USER)) return null;
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return null;
+    const expected = crypto.createHmac('sha256', AUTH_SECRET).update(`${user}.${expStr}`).digest('base64url');
+    return safeEqual(mac, expected) ? { username: AUTH_USER, role: 'admin', tokenVersion: 0 } : null;
+  }
+
+  return null;
 }
 
-function buildSessionCookieHeader(req) {
-  const token = signSession(AUTH_USER);
+function buildSessionCookieHeader(req, session) {
+  const user = session ? session.username : AUTH_USER;
+  const ver = session ? session.tokenVersion : 0;
+  const token = signSession(user, ver);
   const parts = [
     `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -190,9 +219,7 @@ function buildSessionCookieHeader(req) {
 }
 
 function isAuthed(req) {
-  if (!AUTH_ENABLED) return true;
-  const cookies = parseCookies(req);
-  return verifySession(cookies[SESSION_COOKIE]);
+  return !!getSession(req);
 }
 
 function isSecureRequest(req) {
@@ -248,10 +275,65 @@ function rewriteCustomCover(ch, item, origin) {
   return { ...item, cover: `${origin}/api/custom/${encodeURIComponent(coverCh.id)}/proxy?url=${encodeURIComponent(item.cover)}` };
 }
 
-async function handleCustomApi(req, res, reqUrl) {
+async function handleAdminApi(req, res, reqUrl, session) {
+  const extra = AUTH_ENABLED ? { 'Set-Cookie': buildSessionCookieHeader(req, session) } : {};
+  if (!session || session.role !== 'admin') {
+    writeJson(res, 403, { error: '无权限访问账户管理接口' }, extra);
+    return;
+  }
+
+  const sub = reqUrl.pathname.slice('/api/admin'.length) || '/';
+  try {
+    if (sub === '/users' && req.method === 'GET') {
+      writeJson(res, 200, { users: userStore.listUsers() }, extra);
+      return;
+    }
+
+    if (sub === '/users' && req.method === 'POST') {
+      const raw = await readBody(req, 16384);
+      let body = {};
+      try { body = JSON.parse(raw ? raw.toString('utf8') : '{}'); } catch {}
+      const created = userStore.createUser({
+        username: body.username,
+        password: body.password,
+        note: body.note
+      });
+      writeJson(res, 201, created, extra);
+      return;
+    }
+
+    const userMatch = sub.match(/^\/users\/([^/]+)$/);
+    if (userMatch && req.method === 'PATCH') {
+      const target = decodeURIComponent(userMatch[1]);
+      const raw = await readBody(req, 16384);
+      let body = {};
+      try { body = JSON.parse(raw ? raw.toString('utf8') : '{}'); } catch {}
+      const updated = userStore.updateUser(target, {
+        note: body.note,
+        enabled: body.enabled,
+        password: body.password
+      });
+      writeJson(res, 200, updated, extra);
+      return;
+    }
+
+    if (userMatch && req.method === 'DELETE') {
+      const target = decodeURIComponent(userMatch[1]);
+      const deleted = userStore.deleteUser(target);
+      writeJson(res, 200, deleted, extra);
+      return;
+    }
+
+    writeJson(res, 404, { error: '未知的管理接口' }, extra);
+  } catch (err) {
+    writeJson(res, err.status || 400, { error: String(err?.message || err) }, extra);
+  }
+}
+
+async function handleCustomApi(req, res, reqUrl, session) {
   const origin = reqUrl.origin;
   const sub = reqUrl.pathname.slice('/api/custom'.length) || '/';
-  const extra = AUTH_ENABLED ? { 'Set-Cookie': buildSessionCookieHeader(req) } : {};
+  const extra = AUTH_ENABLED ? { 'Set-Cookie': buildSessionCookieHeader(req, session) } : {};
 
   if (sub === '/channels' || sub === '/') {
     writeJson(res, 200, { channels: channelManager.listChannels() }, extra);
@@ -376,9 +458,8 @@ const server = http.createServer(async (req, res) => {
       const u = String(payload.username || '').trim();
       const p = String(payload.password || '');
 
-      const okUser = safeEqual(u, AUTH_USER);
-      const okPass = safeEqual(p, AUTH_PASS);
-      if (!okUser || !okPass) {
+      const authRes = userStore.authenticate(u, p);
+      if (!authRes.ok) {
         rec.fails += 1;
         if (rec.fails >= MAX_FAILS) {
           rec.lockUntil = now + LOCK_MS;
@@ -392,7 +473,8 @@ const server = http.createServer(async (req, res) => {
       }
 
       loginAttempts.delete(ip);
-      writeJson(res, 200, { ok: true }, { 'Set-Cookie': buildSessionCookieHeader(req) });
+      userStore.recordLogin(authRes.user.username, ip);
+      writeJson(res, 200, { ok: true }, { 'Set-Cookie': buildSessionCookieHeader(req, authRes.user) });
       return;
     }
 
@@ -410,12 +492,18 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/auth/status' && req.method === 'GET') {
-      writeJson(res, 200, { authenticated: isAuthed(req), authEnabled: AUTH_ENABLED });
+      const sess = getSession(req);
+      if (!sess) {
+        writeJson(res, 200, { authenticated: false, authEnabled: AUTH_ENABLED });
+      } else {
+        writeJson(res, 200, { authenticated: true, authEnabled: AUTH_ENABLED, username: sess.username, role: sess.role });
+      }
       return;
     }
 
     // 2. 全局鉴权拦截：未登录不暴露任何 HTML/JS/CSS/API 信息
-    if (!isAuthed(req)) {
+    const session = getSession(req);
+    if (!session) {
       if (pathname === '/favicon.ico' || pathname === '/favicon.svg') {
         res.writeHead(204, BASE_SECURITY_HEADERS);
         res.end();
@@ -430,9 +518,15 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // 2.5 账户管理后台接口（仅 admin 可访问）
+    if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
+      await handleAdminApi(req, res, reqUrl, session);
+      return;
+    }
+
     // 3. 自定义多源频道接口（/api/custom/*）
     if (pathname === '/api/custom' || pathname.startsWith('/api/custom/')) {
-      await handleCustomApi(req, res, reqUrl);
+      await handleCustomApi(req, res, reqUrl, session);
       return;
     }
 
@@ -454,7 +548,7 @@ const server = http.createServer(async (req, res) => {
       res.statusCode = webRes.status;
       for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) res.setHeader(k, v);
       webRes.headers.forEach((value, key) => res.setHeader(key, value));
-      if (AUTH_ENABLED) res.setHeader('Set-Cookie', buildSessionCookieHeader(req));
+      if (AUTH_ENABLED) res.setHeader('Set-Cookie', buildSessionCookieHeader(req, session));
       if (!webRes.body) {
         res.end();
         return;
@@ -463,13 +557,18 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 4. 白名单前端静态文件托管（页面访问顺手滑动续期 Cookie）
+    // 5. 白名单前端静态文件托管（页面访问顺手滑动续期 Cookie）
     const staticEntry = ALLOWED_STATIC.get(pathname);
     if (staticEntry && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (staticEntry.adminOnly && session.role !== 'admin') {
+        res.writeHead(403, { ...BASE_SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return;
+      }
       const fullPath = path.join(ROOT_DIR, staticEntry.file);
       const content = await fs.promises.readFile(fullPath);
       const extra = (AUTH_ENABLED && staticEntry.type.startsWith('text/html'))
-        ? { 'Set-Cookie': buildSessionCookieHeader(req) }
+        ? { 'Set-Cookie': buildSessionCookieHeader(req, session) }
         : {};
       res.writeHead(200, {
         ...BASE_SECURITY_HEADERS,

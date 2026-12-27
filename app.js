@@ -307,6 +307,46 @@ function buildEpisodes(it) {
   return eps;
 }
 
+const BLOCKED_TAG_SUBS = ['男同', '耽美', '男男', '同性恋', '基佬', '基情', '同志'];
+const BLOCKED_TAG_EXACT = new Set(
+  (Array.isArray(HG_CFG.blockedTags) && HG_CFG.blockedTags.length
+    ? HG_CFG.blockedTags
+    : ['男同', '天菜男同', '耽美', '男男', '同性恋', '基佬', '基情', '同志', 'gay', 'bl']
+  ).map((s) => String(s).normalize('NFKC').toLowerCase().trim()).filter(Boolean)
+);
+const BLOCKED_EXTRAS = (Array.isArray(HG_CFG.blockedKeywords) ? HG_CFG.blockedKeywords : [])
+  .map((s) => String(s).normalize('NFKC').toLowerCase().trim())
+  .filter(Boolean);
+const BLOCKED_TEXT_RES = [
+  /男同(?!事|学|桌|胞)/i,
+  /天菜男同|耽美|壮熊|基佬|男男|同性恋|体育生男友|小伪娘|男寝.{0,8}调教|勾引直男/i,
+  /(?:^|[^a-z0-9])(gay|yaoi|boyslove)(?:$|[^a-z0-9])/i,
+  /(?:^|[\s【\[\(（/·-])bl(?:$|[\s】\]\)）/·-]|短剧|向|漫)/i
+];
+
+function isBlockedItem(it) {
+  if (!it || typeof it !== 'object') return false;
+  const tags = Array.isArray(it.vod_tags) ? it.vod_tags : (Array.isArray(it.tags) ? it.tags : []);
+  for (const raw of tags) {
+    const t = String(raw || '').normalize('NFKC').toLowerCase().trim();
+    if (!t) continue;
+    if (BLOCKED_TAG_EXACT.has(t)) return true;
+    if (BLOCKED_TAG_SUBS.some((kw) => t.includes(kw))) return true;
+    if (BLOCKED_EXTRAS.some((kw) => t.includes(kw))) return true;
+  }
+  const title = String(it.vod_name || it.title || '');
+  const desc = String(it.vod_desc || it.description || it.intro || '');
+  const text = title + '\n' + desc;
+  for (const re of BLOCKED_TEXT_RES) {
+    if (re.test(text)) return true;
+  }
+  if (BLOCKED_EXTRAS.length) {
+    const lowered = text.normalize('NFKC').toLowerCase();
+    if (BLOCKED_EXTRAS.some((kw) => lowered.includes(kw))) return true;
+  }
+  return false;
+}
+
 function shapeResponse(path, raw) {
   const p = path.split('?')[0];
   if (p === '/' || p === '/categories') return raw;
@@ -314,6 +354,7 @@ function shapeResponse(path, raw) {
   if (!d) return raw;
   if (/^\/detail\//.test(p)) {
     const item = fromItem(d);
+    if (isBlockedItem(item)) return { list: [], total: 0, page: 1, pagecount: 1, source: 'direct', blocked: true };
     item.episodes = buildEpisodes(d);
     return { list: [item], total: 1, page: 1, pagecount: 1, source: 'direct' };
   }
@@ -323,7 +364,7 @@ function shapeResponse(path, raw) {
     const size = Number(pg.size || PAGE_SIZE) || PAGE_SIZE;
     const pagecount = Number(pg.pages) || Math.max(1, Math.ceil(total / size));
     return {
-      list: d.items.map(fromItem),
+      list: d.items.map(fromItem).filter((it) => !isBlockedItem(it)),
       total,
       page: Number(pg.page || 1) || 1,
       pagecount,
@@ -332,6 +373,7 @@ function shapeResponse(path, raw) {
   }
   if (d.id) {
     const item = fromItem(d);
+    if (isBlockedItem(item)) return { list: [], total: 0, page: 1, pagecount: 1, source: 'direct', blocked: true };
     item.episodes = buildEpisodes(d);
     return { list: [item], total: 1, page: 1, pagecount: 1, source: 'direct' };
   }
@@ -350,7 +392,11 @@ async function api(path, options) {
     const r2 = await fetch(WORKER + '/api' + path, Object.assign({ headers: Object.assign({}, UA_HEADERS, sig) }, options || {}));
     if (r2.status === 401) { location.replace('/login'); throw Error('需要登录'); }
     if (!r2.ok) throw e;
-    return await r2.json();
+    const data = await r2.json();
+    if (data && Array.isArray(data.list)) {
+      data.list = data.list.filter((it) => !isBlockedItem(it));
+    }
+    return data;
   }
 }
 

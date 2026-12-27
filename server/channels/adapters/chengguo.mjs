@@ -3,6 +3,7 @@
 // 所有密钥/域名参数均支持通过配置覆盖，强制要求 HTTPS API 与非空媒体白名单。
 
 import crypto from 'node:crypto';
+import { isBlockedContent, isBlockedCategory } from '../contentFilter.mjs';
 
 const DEFAULT_SITE = 'https://chengguodj.com';
 const DEFAULT_API = 'https://api2.chengguodj.com';
@@ -145,10 +146,17 @@ export function createChengguoAdapter(cfg = {}) {
     for (const row of rows) {
       const it = normalizeItem(row);
       if (!it || seen.has(it.id)) continue;
+      if (isBlockedContent(it)) continue;
       seen.add(it.id);
       out.push(it);
     }
     return out;
+  }
+
+  function rawRowCount(data) {
+    if (Array.isArray(data?.items)) return data.items.length;
+    if (Array.isArray(data?.dramas)) return data.dramas.length;
+    return 0;
   }
 
   function cacheGet(key) {
@@ -243,7 +251,7 @@ export function createChengguoAdapter(cfg = {}) {
       for (const sec of sections) {
         const code = trim(sec?.code || sec?.slug || sec?.channel?.code);
         const name = trim(sec?.name || sec?.title || sec?.channel?.name);
-        if (code && name && ID_RE.test(code)) dynamic.push({ id: code, name });
+        if (code && name && ID_RE.test(code) && !isBlockedCategory(name)) dynamic.push({ id: code, name });
       }
       cachedCategories = dynamic.length ? dynamic : FALLBACK_CHANNELS;
       cachedCategoriesAt = Date.now();
@@ -283,11 +291,12 @@ export function createChengguoAdapter(cfg = {}) {
           throw err;
         }
         const items = extractItems(data);
+        const rawCount = rawRowCount(data);
         const pg = data.pagination || {};
         const pageSize = Number(pg.dramas_page_size || pg.page_size || 30) || 30;
-        const hasMore = items.length > 0 && !!pg.dramas_has_more;
+        const hasMore = rawCount > 0 && !!pg.dramas_has_more;
         const pagecount = hasMore ? want + 1 : want;
-        const total = hasMore ? (want * Math.max(items.length, pageSize) + 1) : ((want - 1) * pageSize + items.length);
+        const total = hasMore ? (want * Math.max(rawCount, pageSize) + 1) : ((want - 1) * pageSize + items.length);
         return { items, total, page: want, pagecount, size: pageSize };
       }
 
@@ -333,9 +342,10 @@ export function createChengguoAdapter(cfg = {}) {
       }
 
       const items = extractItems(data);
+      const rawCount = rawRowCount(data);
       const pg = data.pagination || {};
       const pageSize = Number(pg.page_size || 30) || 30;
-      const totalPages = Number(pg.total_pages) || (items.length >= pageSize ? want + 1 : want);
+      const totalPages = Number(pg.total_pages) || (rawCount >= pageSize ? want + 1 : want);
       const total = Number(pg.total) || ((want - 1) * pageSize + items.length);
       return { items, total, page: Number(pg.page) || want, pagecount: totalPages, size: pageSize };
     },
@@ -355,6 +365,7 @@ export function createChengguoAdapter(cfg = {}) {
       const base = normalizeItem({ ...data, slug: data.slug || slug });
       const channelName = trim(data.channel && data.channel.name);
       base.tags = normalizeTags(data.tags, channelName);
+      if (isBlockedContent(base)) return null;
 
       const rows = Array.isArray(data.episodes) ? data.episodes : [];
       const episodes = [];

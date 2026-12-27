@@ -336,14 +336,35 @@ function coverOf(html) {
   return og && isRealImage(og[1]) ? og[1] : '';
 }
 
+const BLOCKED_TAG_SUBS = ['男同', '耽美', '男男', '同性恋', '基佬', '基情', '同志'];
+const BLOCKED_TAG_EXACT = new Set(['gay', 'bl', 'boyslove', 'yaoi']);
+const BLOCKED_TEXT_RES = [
+  /男同(?!事|学|桌|胞)/i,
+  /天菜男同|耽美|壮熊|基佬|男男|同性恋|体育生男友|小伪娘|男寝.{0,8}调教|勾引直男/i,
+  /(?:^|[^a-z0-9])(gay|yaoi|boyslove)(?:$|[^a-z0-9])/i,
+  /(?:^|[\s【\[\(（/·-])bl(?:$|[\s】\]\)）/·-]|短剧|向|漫)/i
+];
+
+function isBlockedItem(it) {
+  if (!it || typeof it !== 'object') return false;
+  const tags = Array.isArray(it.vod_tags) ? it.vod_tags : (Array.isArray(it.tags) ? it.tags : []);
+  for (const raw of tags) {
+    const t = String(raw || '').normalize('NFKC').toLowerCase().trim();
+    if (!t) continue;
+    if (BLOCKED_TAG_EXACT.has(t) || BLOCKED_TAG_SUBS.some((kw) => t.includes(kw))) return true;
+  }
+  const text = String(it.vod_name || it.title || '') + '\n' + String(it.vod_desc || it.description || '');
+  return BLOCKED_TEXT_RES.some((re) => re.test(text));
+}
+
 async function category(tid, sort, page, size, cfg) {
   const api = await getJson(cfg.site + '/api/videos/category/' + encodeURIComponent(tid) + '?page=' + page + '&size=' + size + '&sort=' + encodeURIComponent(sort), cfg);
   if (api && api.data && Array.isArray(api.data.items) && api.data.items.length) {
     const p = api.data.pagination || {};
-    return { list: api.data.items.map((it) => fromApiItem(it, cfg.site)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
+    return { list: api.data.items.map((it) => fromApiItem(it, cfg.site)).filter((it) => !isBlockedItem(it)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
   }
   const html = await getHtml(cfg.site + '/' + tid + ('/' + (page > 1 ? page + '/' : '')), cfg);
-  const cards = parseCards(html, cfg.site);
+  const cards = parseCards(html, cfg.site).filter((it) => !isBlockedItem(it));
   const pm = html.match(/data-panel-total="(\d+)"/);
   const total = pm ? Number(pm[1]) : 0;
   return { list: cards, page, pagecount: total ? Math.max(1, Math.ceil(total / size)) : 1, total: total || cards.length, limit: size, source: 'html' };
@@ -352,10 +373,10 @@ async function ranks(type, page, size, cfg) {
   const api = await getJson(cfg.site + '/api/ranks/' + encodeURIComponent(type) + '?page=' + page + '&size=' + size, cfg);
   if (api && api.data && Array.isArray(api.data.items) && api.data.items.length) {
     const p = api.data.pagination || {};
-    return { list: api.data.items.map((it) => fromRankItem(it, cfg.site)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
+    return { list: api.data.items.map((it) => fromRankItem(it, cfg.site)).filter((it) => !isBlockedItem(it)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
   }
   const html = await getHtml(cfg.site + '/ranks/' + (type || 'hot') + ('/' + (page > 1 ? page + '/' : '')), cfg);
-  const cards = parseRankCards(html, cfg.site);
+  const cards = parseRankCards(html, cfg.site).filter((it) => !isBlockedItem(it));
   return { list: cards.slice(0, size), page, pagecount: 1, total: cards.length, limit: size, source: 'html' };
 }
 async function topics(slug, page, size, cfg) {
@@ -370,12 +391,12 @@ async function topics(slug, page, size, cfg) {
         vod_remarks: t.video_count + '部',
         vod_tags: [],
         vod_desc: t.intro || ''
-      })),
+      })).filter((it) => !isBlockedItem(it)),
       page: 1, pagecount: 1, total: items.length, limit: size, source: 'api'
     };
   }
   const html = await getHtml(cfg.site + '/topics/' + encodeURIComponent(slug) + '/' + (page > 1 ? '?page=' + page : ''), cfg);
-  const cards = parseCards(html, cfg.site);
+  const cards = parseCards(html, cfg.site).filter((it) => !isBlockedItem(it));
   const pm = html.match(/data-pages="(\d+)"/);
   return { list: cards.slice(0, size), page, pagecount: pm ? Number(pm[1]) : 1, total: cards.length, limit: size, source: 'html' };
 }
@@ -383,6 +404,26 @@ async function detail(id, cfg) {
   const api = await getJson(cfg.site + '/api/videos/' + encodeURIComponent(id), cfg);
   if (api && api.data && api.data.id) {
     const d = api.data;
+    const itemObj = {
+      vod_id: String(d.id),
+      vod_name: cleanTitle(d.title || id),
+      vod_pic: imageProxy(d.cover || '', cfg.site),
+      vod_remarks: buildRemarks(d),
+      vod_desc: d.description || '',
+      vod_score: d.score || 0,
+      vod_tags: d.tags || [],
+      vod_year: (d.created_at || '').slice(0, 4),
+      vod_finished: !!d.is_finished,
+      vod_original: !!d.is_original,
+      vod_created: d.created_at || '',
+      vod_author: (d.author && d.author.name) || '',
+      vod_hot: (d.counts && d.counts.hot) || d.hot || 0,
+      vod_play_count: (d.counts && d.counts.play) || 0,
+      vod_like: (d.counts && d.counts.like) || 0,
+      vod_collect: (d.counts && d.counts.collect) || 0,
+      source: 'api'
+    };
+    if (isBlockedItem(itemObj)) return { list: [], blocked: true };
     const eps = (d.episodes || []).map((e) => {
       const n = String(e.ep_num);
       return {
@@ -395,51 +436,31 @@ async function detail(id, cfg) {
     const finalEps = eps.length
       ? eps
       : parseEpisodes(id, await getHtml(cfg.site + '/video/' + id + '/', cfg), cfg.site);
-    return {
-      list: [{
-        vod_id: String(d.id),
-        vod_name: cleanTitle(d.title || id),
-        vod_pic: imageProxy(d.cover || '', cfg.site),
-        vod_remarks: buildRemarks(d),
-        vod_desc: d.description || '',
-        vod_score: d.score || 0,
-        vod_tags: d.tags || [],
-        vod_year: (d.created_at || '').slice(0, 4),
-        vod_episode_count: d.episode_count || finalEps.length,
-        vod_finished: !!d.is_finished,
-        vod_original: !!d.is_original,
-        vod_created: d.created_at || '',
-        vod_author: (d.author && d.author.name) || '',
-        vod_hot: (d.counts && d.counts.hot) || d.hot || 0,
-        vod_play_count: (d.counts && d.counts.play) || 0,
-        vod_like: (d.counts && d.counts.like) || 0,
-        vod_collect: (d.counts && d.counts.collect) || 0,
-        episodes: finalEps,
-        source: 'api'
-      }]
-    };
+    itemObj.vod_episode_count = d.episode_count || finalEps.length;
+    itemObj.episodes = finalEps;
+    return { list: [itemObj] };
   }
   const html = await getHtml(cfg.site + '/video/' + id + '/', cfg);
   const fallbackEps = parseEpisodes(id, html, cfg.site);
-  return {
-    list: [{
-      vod_id: id,
-      vod_name: cleanTitle((html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1]) || id,
-      vod_pic: imageProxy(coverOf(html), cfg.site),
-      vod_remarks: '', vod_desc: '', vod_tags: [],
-      episodes: fallbackEps,
-      source: 'html'
-    }]
+  const fallbackItem = {
+    vod_id: id,
+    vod_name: cleanTitle((html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1]) || id,
+    vod_pic: imageProxy(coverOf(html), cfg.site),
+    vod_remarks: '', vod_desc: '', vod_tags: [],
+    episodes: fallbackEps,
+    source: 'html'
   };
+  if (isBlockedItem(fallbackItem)) return { list: [], blocked: true };
+  return { list: [fallbackItem] };
 }
 async function search(keyword, page, size, cfg) {
   const api = await getJson(cfg.site + '/api/search?keyword=' + encodeURIComponent(keyword) + '&page=' + page + '&size=' + size, cfg);
   if (api && api.data && Array.isArray(api.data.items) && api.data.items.length) {
     const p = api.data.pagination || {};
-    return { list: api.data.items.map((it) => fromApiItem(it, cfg.site)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
+    return { list: api.data.items.map((it) => fromApiItem(it, cfg.site)).filter((it) => !isBlockedItem(it)), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
   }
   const html = await getHtml(cfg.site + '/search/video/' + encodeURIComponent(keyword) + '/', cfg);
-  const cards = parseCards(html, cfg.site);
+  const cards = parseCards(html, cfg.site).filter((it) => !isBlockedItem(it));
   return { list: cards, page, pagecount: 1, total: cards.length, limit: size, source: 'html' };
 }
 

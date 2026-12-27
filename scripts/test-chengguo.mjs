@@ -113,15 +113,24 @@ try {
         data: enc({
           success: true,
           data: {
-            items: [{
-              slug: `d-${pg}`,
-              title: `短剧第${pg}页`,
-              cover: { url: `https://pic.ljsjlr.cn/${pg}.png`, encrypted: true },
-              channel: { name: 'AI短剧' },
-              total_episode_count: 5,
-              tags: [{ name: '都市' }],
-              intro: '简介文本'
-            }],
+            items: [
+              {
+                slug: `d-${pg}`,
+                title: `短剧第${pg}页`,
+                cover: { url: `https://pic.ljsjlr.cn/${pg}.png`, encrypted: true },
+                channel: { name: 'AI短剧' },
+                total_episode_count: 5,
+                tags: [{ name: '都市' }],
+                intro: '她与男同事并肩工作'
+              },
+              {
+                slug: `bl-${pg}`,
+                title: `应被过滤样本${pg}`,
+                cover: { url: `https://pic.ljsjlr.cn/bl-${pg}.png`, encrypted: true },
+                tags: [{ name: '天菜男同' }],
+                intro: ''
+              }
+            ],
             pagination: { page: pg, page_size: 30, total: 60, total_pages: 2 }
           }
         })
@@ -151,6 +160,20 @@ try {
           data: {
             items: [{ slug: `s-${pg}`, title: `搜索结果${pg}`, cover: { url: 'https://pic.ljsjlr.cn/s.png', encrypted: true } }],
             pagination: { page: pg, dramas_page_size: 30, dramas_has_more: pg === 1 }
+          }
+        })
+      });
+    }
+
+    if (u.pathname === '/api/v1/dramas/bl-1') {
+      return Response.json({
+        data: enc({
+          success: true,
+          data: {
+            slug: 'bl-1',
+            title: '应被过滤样本1',
+            tags: [{ name: '天菜男同' }],
+            episodes: [{ number: 1, title: '第1集' }]
           }
         })
       });
@@ -209,10 +232,14 @@ try {
   const fresh = await api.list({ category: 'freshest' });
   assert.equal(fresh.items[0].cover, 'https://imgpublic.example.live/c.png');
 
-  // 3. 分类列表、第二页与越界 404 处理
+  // 3. 分类列表、第二页、过滤拦截与越界 404 处理
   const p1 = await api.list({ category: 'all', page: 1 });
   assert.equal(p1.total, 60);
   assert.equal(p1.pagecount, 2);
+  assert.equal(p1.items.length, 1, '天菜男同条目必须被过滤，含男同事的正常剧必须保留');
+  assert.equal(p1.items[0].id, 'd-1');
+  const blockedDet = await api.detail('bl-1');
+  assert.equal(blockedDet, null, '直访被过滤条目的详情应返回 null');
   const p2 = await api.list({ category: 'all', page: 2 });
   assert.equal(p2.items[0].id, 'd-2');
   const ycOver = await api.list({ category: 'yuanchuang', page: 2 });

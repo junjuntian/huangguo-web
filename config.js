@@ -30,5 +30,9 @@ window.HG_CONFIG = {
   hlsUrls: [
     'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',
     'https://unpkg.com/hls.js@1.5.17/dist/hls.min.js'
-  ]
+  ],
+
+  // 屏蔽内容标签与额外关键词（默认拦截男同/BL，后续有新增同样自动过滤）
+  blockedTags: ['男同', '天菜男同', '耽美', '男男', '同性恋', '基佬', '基情', '同志', 'gay', 'bl'],
+  blockedKeywords: []
 };

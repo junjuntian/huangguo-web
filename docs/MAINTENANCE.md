@@ -96,7 +96,14 @@ git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
 
 默认读取上游 class 分类，也可设置 categories 数组（id、name）。列表按上游页长分页，搜索使用 wd，分类使用 t，详情使用 ids。多线路按原顺序分组显示在线性选集列表中，集名前显示线路名。健康检查仅验证列表。上线后还需抽测播放清单与实际分片。
 
-回归测试运行 `node scripts/test-maccms.mjs`、`node scripts/test-custom-channels.mjs` 和 `node scripts/test-chengguo.mjs`。
+回归测试运行 `node scripts/test-maccms.mjs`、`node scripts/test-custom-channels.mjs`、`node scripts/test-chengguo.mjs` 和 `node scripts/test-content-filter.mjs`。
+
+### 内容过滤（黄果短剧 & 橙果短剧）
+
+- 已接入精确、防误杀的男同 / BL 内容自动过滤，对当前与未来新增内容均实时生效：
+  - **后端共享模块**：`server/channels/contentFilter.mjs`（接入 `server/channels/adapters/chengguo.mjs`，覆盖分类、推荐、最新、搜索、相关推荐与详情直访；支持环境变量 `BLOCKED_CONTENT_KEYWORDS` 动态追加屏蔽词）。
+  - **黄果短剧**：前端 `config.js`（`blockedTags`、`blockedKeywords`）+ `app.js` 主通路过滤，后端 `worker/index.js` 兜底通路同步过滤。
+  - **防误杀策略**：使用负向前瞻 `/男同(?!事|学|桌|胞)/i` 等规则，避免误杀包含「男同事」「男同学」「男同桌」「BLG」「直男医生」「双男（异性恋）」等正常剧集。
 
 ### 橙果短剧适配器（`chengguo-api`）
 

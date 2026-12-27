@@ -380,13 +380,13 @@ function shapeResponse(path, raw) {
   return raw;
 }
 
-async function verifiedRows(channel, list, seen = new Set()) {
+async function verifiedRows(channel, list, seen = new Set(), signal) {
   const verified = [];
   for (let i=0; i<list.length; i+=4) {
     const slice=list.slice(i,i+4);
     const ids=slice.map(x=>String(x.vod_id ?? x.id));
     const r=await fetch('/api/custom/quality',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({channel,ids})});
+      body:JSON.stringify({channel,ids}), signal});
     if(!r.ok) throw Error('画质检测暂时不可用');
     const {results}=await r.json();
     if(!results) { verified.push(...slice);continue; }

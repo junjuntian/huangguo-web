@@ -53,7 +53,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=hd1"></script>
+<script src="app.js?v=feed2"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = {
@@ -63,7 +63,6 @@ const STATE = {
   q: '',
   page: 0,
   pages: 1,
-  total: 0,
   remaining: [], seen: new Set(), loading: false
 };
 
@@ -104,64 +103,84 @@ async function loadCategories() {
 }
 
 let listVersion = 0;
+let emptyPages = 0;
+let requestController;
+
+function showMore(label) {
+  $('#load-more').innerHTML = '<button id="more" type="button"></button>';
+  $('#more').textContent = label;
+  $('#more').onclick = () => { emptyPages = 0; loadPage(false); };
+}
+
 async function loadPage(reset) {
-  if ((!reset && STATE.loading) || !STATE.ch) return;
+  if (!STATE.ch || (!reset && STATE.loading)) return;
   if (!reset && !STATE.remaining.length && STATE.page >= STATE.pages) return;
   const version = ++listVersion;
+  requestController?.abort();
+  requestController = new AbortController();
+  const { signal } = requestController;
   STATE.loading = true;
   const grid = $('#grid');
+  const footer = $('#load-more');
   if (reset) {
-    STATE.remaining=[]; STATE.seen=new Set();
-    grid.innerHTML=''; $('#load-more').innerHTML='';
+    STATE.remaining = [];
+    STATE.seen = new Set();
+    emptyPages = 0;
+    grid.innerHTML = '';
   }
-  setStatus($('#status'), '正在核验正片画质，仅展示 720P 及以上…');
+  const before = grid.childElementCount;
+  const progress = () => setStatus($('#status'),
+    '720P 及以上 · 已显示 ' + grid.childElementCount + ' 条 · 来源第 ' + STATE.page + ' 页');
+  if (reset) setStatus($('#status'), '正在加载频道内容…');
+  footer.textContent = '正在加载…';
   try {
     if (!STATE.remaining.length) {
-      const next = reset ? 1 : STATE.page + 1;
+      const next = STATE.page + 1;
       const qs = new URLSearchParams({
-        category: STATE.cat,
-        q: STATE.q,
-        page: String(next),
-        size: String(PAGE_SIZE)
+        category: STATE.cat, q: STATE.q, page: String(next), size: String(PAGE_SIZE)
       });
-      const r = await fetch(`/api/custom/${encodeURIComponent(STATE.ch)}/list?` + qs.toString());
+      const r = await fetch('/api/custom/' + encodeURIComponent(STATE.ch) + '/list?' + qs, { signal });
       if (r.status === 401) { location.replace('/login'); return; }
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({}));
-        throw Error(err.error || ('HTTP ' + r.status));
-      }
-      const d = await r.json();
+      const data = await r.json();
       if (version !== listVersion) return;
-      STATE.remaining = d.items || [];
-      STATE.page = d.page || next;
-      STATE.pages = d.pagecount || 1;
-      STATE.total = d.total || STATE.remaining.length;
-    }
-    const list=[];
-    for(let pass=0; pass<3 && !list.length && STATE.remaining.length; pass++) {
-      const batch = await verifiedRows(STATE.ch,STATE.remaining.slice(0,4),STATE.seen);
-      if(version!==listVersion) return;
-      STATE.remaining.splice(0,4);
-      list.push(...batch);
+      if (!r.ok) throw Error(data.error || 'HTTP ' + r.status);
+      STATE.page = next;
+      STATE.pages = Number(data.pagecount) || 1;
+      STATE.remaining = data.items || [];
+      if (Number(data.page) < next) {
+        STATE.remaining = [];
+        STATE.pages = next;
+      }
     }
 
-    if (reset) grid.innerHTML = '';
-    if (!list.length && reset) {
-      grid.innerHTML = '<div class="empty">本批暂无通过检测的高清视频</div>';
-    } else if (list.length) {
-      grid.querySelector('.empty')?.remove();
-      grid.insertAdjacentHTML('beforeend', list.map(customCardHtml).join(''));
+    // A quality batch is only a transport limit. Drain the page and paint as results arrive.
+    progress();
+    while (STATE.remaining.length) {
+      footer.textContent = '正在核验画质 · 本页剩余 ' + STATE.remaining.length + ' 条';
+      const batch = await verifiedRows(STATE.ch, STATE.remaining.slice(0, 4), STATE.seen, signal);
+      if (version !== listVersion) return;
+      STATE.remaining.splice(0, 4);
+      if (!batch.length) continue;
+      grid.insertAdjacentHTML('beforeend', batch.map(customCardHtml).join(''));
       bindCards(grid);
+      progress();
     }
-    const shown = grid.querySelectorAll('.card').length;
-    setStatus($('#status'), `720P 及以上 · 已显示 ${shown} 条 · 来源第 ${STATE.page} 页`);
-    $('#load-more').innerHTML = STATE.page >= STATE.pages && !STATE.remaining.length
-      ? '<div class="done">已加载全部内容</div>'
-      : '<button id="more" type="button">继续加载更多</button>';
-    const more = $('#more');
-    if (more) more.onclick = () => loadPage(false);
+
+    emptyPages = grid.childElementCount === before ? emptyPages + 1 : 0;
+    if (STATE.page >= STATE.pages) {
+      footer.textContent = grid.childElementCount ? '已加载全部内容' : '暂无通过画质检测的内容';
+      return;
+    }
+    showMore('继续加载更多');
+    // IntersectionObserver won't fire again if the sentinel never left the viewport.
+    requestAnimationFrame(() => {
+      if (version !== listVersion || emptyPages >= 3) return;
+      if ($('#scroll-sentinel').getBoundingClientRect().top <= window.innerHeight + 700) loadPage(false);
+    });
   } catch (e) {
-    if (version === listVersion) setStatus($('#status'), '加载失败：' + String(e.message || e));
+    if (version !== listVersion) return;
+    setStatus($('#status'), '加载失败：' + String(e.message || e));
+    showMore('重试');
   } finally {
     if (version === listVersion) STATE.loading = false;
   }
@@ -179,6 +198,7 @@ async function selectChannel(chId) {
   if (found.externalUrl) {
     $('#grid').innerHTML='';
     ++listVersion;
+    requestController?.abort();
     STATE.ch='';STATE.loading=false;
     $('#heading').textContent=found.name;
     $('#cat-tabs').innerHTML='';$('#load-more').innerHTML='';
@@ -254,7 +274,7 @@ async function init() {
   $('#btn-health').onclick = runHealthCheck;
 
   await selectChannel(wanted);
-  observeInfiniteScroll($('#scroll-sentinel'), () => loadPage(false));
+  observeInfiniteScroll($('#scroll-sentinel'), () => { if (emptyPages < 3) loadPage(false); });
 }
 init();
 </script>

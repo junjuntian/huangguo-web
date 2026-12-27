@@ -2,12 +2,14 @@
 // 仅从环境变量 CUSTOM_CHANNELS_FILE 或 CUSTOM_CHANNELS_JSON 加载配置，代码库零硬编码第三方站点。
 
 import fs from 'node:fs';
+import { createChengguoAdapter } from './adapters/chengguo.mjs';
 import { createMacCmsAdapter } from './adapters/maccms.mjs';
 import { createStaticJsonAdapter } from './adapters/staticJson.mjs';
 import { createPaginatedApiAdapter } from './adapters/paginatedApi.mjs';
 import { createAggregateAdapter } from './adapters/aggregate.mjs';
 
 function buildAdapter(cfg, resolveChannels) {
+  if (cfg.adapter === 'chengguo-api') return createChengguoAdapter(cfg);
   if (cfg.adapter === 'maccms-api') return createMacCmsAdapter(cfg);
   if (cfg.adapter === 'static-json') return createStaticJsonAdapter(cfg);
   if (cfg.adapter === 'paginated-api') return createPaginatedApiAdapter(cfg);
@@ -88,7 +90,14 @@ export function createChannelManager(env = process.env) {
         console.error(`[channels] 初始化频道 ${id} 失败:`, err.message);
       }
     }
-    channels = next;
+    // 按配置中的原始顺序重排，确保导航栏与接口顺序严格一致
+    const ordered = new Map();
+    for (const raw of list) {
+      if (!raw || raw.enabled === false) continue;
+      const id = String(raw.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+      if (id && next.has(id)) ordered.set(id, next.get(id));
+    }
+    channels = ordered;
   }
 
   function listChannels() {

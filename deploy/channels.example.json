@@ -44,6 +44,26 @@
       "cacheTtlSec": 120
     },
     {
+      "id": "demo-chengguo",
+      "name": "示例橙果短剧",
+      "description": "演示 chengguo-api 适配器，支持动态分类、首页推荐、加密封面转明文及 H.264/HEVC 双线路",
+      "enabled": false,
+      "adapter": "chengguo-api",
+      "siteUrl": "https://chengguodj.com",
+      "apiUrl": "https://api2.chengguodj.com",
+      "plainPicHost": "imgpublic.ycomesc.live",
+      "allowedMediaHosts": [
+        "imgpublic.ycomesc.live",
+        "pic.ljsjlr.cn",
+        "hls.wobiuy.cn",
+        "tx-vv.doudou520.online",
+        "ts.zhixunkeji.xyz"
+      ],
+      "proxyCover": true,
+      "proxyMedia": false,
+      "cacheTtlSec": 180
+    },
+    {
       "id": "demo-aggregate",
       "name": "多源聚合示例",
       "description": "演示 aggregate 适配器：跨多个已配置数据源并发搜索、标题去重、多线路切换与失败自动换源",

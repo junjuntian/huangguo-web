@@ -96,4 +96,24 @@ git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
 
 默认读取上游 class 分类，也可设置 categories 数组（id、name）。列表按上游页长分页，搜索使用 wd，分类使用 t，详情使用 ids。多线路按原顺序分组显示在线性选集列表中，集名前显示线路名。健康检查仅验证列表。上线后还需抽测播放清单与实际分片。
 
-回归测试运行 `node scripts/test-maccms.mjs` 和 `node scripts/test-custom-channels.mjs`。
+回归测试运行 `node scripts/test-maccms.mjs`、`node scripts/test-custom-channels.mjs` 和 `node scripts/test-chengguo.mjs`。
+
+### 橙果短剧适配器（`chengguo-api`）
+
+- 适配器文件：`server/channels/adapters/chengguo.mjs`（零外部依赖，使用 Node 原生 `node:crypto` + `fetch`）。
+- 能力：AES-128-CBC 加解密与签名校验、`/api/v1/home` 动态分类读取（排除上游已返回 422 的下线分类）、首页推荐与最新上架、关键词搜索与 `dramas_has_more` 分页、加密封面自动转明文图床域名、剧集详情与相关推荐、`H.264 / HEVC (H.265)` 双线路切换与 503 重试、LRU 缓存与健康检查。
+- 安全要求：强制 `apiUrl` 为 HTTPS 且必须配置非空 `allowedMediaHosts`；默认 `proxyCover: true`、`proxyMedia: false`（播放流直连，失败自动回退代理并逐跳校验重定向防 SSRF）。
+- 示例配置见 `deploy/channels.example.json`（`demo-chengguo`）。
+
+### 当前生产频道顺序（VPS `hg` `/etc/huangguo-channels.json`）
+
+2026-12-27 调整：新增「橙果短剧（`chengguo`）」；移除低清晰度资源「FH资源（`fh`）」与「LB资源（`lb`）」；所有 `aggregate` 聚合频道显式限定 `sources: ["md91", "zy155", "tangxin"]`（不再调用 `fh`/`lb`）。`server/channels/manager.mjs` 会严格按配置数组原始顺序返回频道，当前顺序为：
+
+1. 糖心 Vlog（`tangxin`）
+2. 橙果短剧（`chengguo`）
+3. 91MD（`md91`）
+4. 155资源（`zy155`）
+5. 麻豆传媒（`madou`）
+6. 精东影业（`jingdong`）
+7. 天美传媒（`tianmei`）
+8. 蜜桃传媒（`mitao`）

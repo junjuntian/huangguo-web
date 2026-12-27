@@ -222,10 +222,14 @@ function syncFavButton() {
 function renderEpisodes() {
   $('#ep-count').textContent = `全 ${DATA.episodes.length} 集`;
   const epsEl = $('#episodes');
+  const watchedMap = HGStore.getWatchedEps(DATA.compositeId);
   epsEl.innerHTML = DATA.episodes.map((e) => {
     const epStr = String(e.ep);
     const active = epStr === String(DATA.ep);
-    return `<button type="button" data-ep="${esc(epStr)}" class="${active ? 'active' : ''}">${esc(epStr)}</button>`;
+    const pct = watchedMap[epStr] || 0;
+    const bar = (!active && pct > 0) ? `<span class="ep-bar" style="width:${pct}%"></span>` : '';
+    const cls = active ? 'active' : (pct > 0 ? 'watched' : '');
+    return `<button type="button" data-ep="${esc(epStr)}" title="${esc(e.title || ('第' + epStr + '集'))}" class="${cls}">${esc(epStr)}${bar}</button>`;
   }).join('');
   epsEl.querySelectorAll('button').forEach((b) => { b.onclick = () => loadEpisode(b.dataset.ep, true); });
   const idx = DATA.episodes.findIndex((e) => String(e.ep) === String(DATA.ep));
@@ -375,6 +379,14 @@ async function playMedia(primaryUrl, fallbackUrl, triedFallback, resumeAt) {
   hlsPlayer.on(window.Hls.Events.ERROR, (_e, data) => {
     if (!data || !data.fatal) return;
     const pos = isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : (resumeAt || 0);
+    // HEVC 线路发生解码错误时直接回退至其他线路（如 H.264），避免无意义代理重试
+    if (DATA.activeSource === 'h265' && data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+      destroyPlayer();
+      if (!tryAutoSwitchLine(data.details, pos)) {
+        setPlayerStatus('播放失败：当前浏览器不支持 HEVC 解码', 'bad');
+      }
+      return;
+    }
     if (!triedFallback && fallbackUrl && fallbackUrl !== primaryUrl) {
       DATA.note = '切换备用线路重试…';
       renderStatus();

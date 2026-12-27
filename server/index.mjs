@@ -343,11 +343,8 @@ async function handleCustomApi(req, res, reqUrl, session) {
   const extra = AUTH_ENABLED ? { 'Set-Cookie': buildSessionCookieHeader(req, session) } : {};
 
   if (sub === '/quality' && req.method === 'POST') {
-    const {channel,ids} = JSON.parse((await readBody(req,8192)).toString());
-    if (!Array.isArray(ids) || ids.length>8 || ids.some(id=>typeof id!=='string'||id.length>160)) {
-      writeJson(res,400,{error:'检测参数无效'},extra);return;
-    }
-    writeJson(res,200,{results:hd ? await hd.summary(channel,ids) : null},extra);return;
+    // Older tabs interpret null as "display the whole batch".
+    writeJson(res,200,{results:null},extra);return;
   }
   if (sub === '/channels' || sub === '/') {
     writeJson(res, 200, { channels: channelManager.listChannels() }, extra);
@@ -381,7 +378,9 @@ async function handleCustomApi(req, res, reqUrl, session) {
     const page = Number(reqUrl.searchParams.get('page') || 1) || 1;
     const size = Number(reqUrl.searchParams.get('size') || 36) || 36;
     const data = await ch.adapter.list({ category, q, page, size });
-    data.items = (data.items || []).map((it) => rewriteCustomCover(ch, it, origin));
+    data.items = (data.items || []).map(it => ({
+      ...rewriteCustomCover(ch, it, origin), quality: hd?.cachedInfo?.(ch.id,String(it.id))
+    }));
     writeJson(res, 200, { channel: ch.id, name: ch.name, ...data }, extra);
     return;
   }
@@ -562,10 +561,12 @@ const server = http.createServer(async (req, res) => {
       if (hd && pathname==='/api/play' && webRes.ok) {
         const data=await webRes.clone().json();
         if (data.id) {
-          const selected=await hd.play('main',String(data.id),String(data.ep||1));
-          data.url=selected.url;
-          data.proxy=reqUrl.origin+'/api/custom/'+encodeURIComponent(selected.proxyChannelId)+'/proxy?url='+encodeURIComponent(data.url);
-          data.hevc=''; data.hevcProxy='';
+          const selected=await hd.play('main',String(data.id),String(data.ep||1),'',data);
+          if (selected.url !== data.url) {
+            data.url=selected.url;
+            data.proxy=reqUrl.origin+'/api/custom/'+encodeURIComponent(selected.proxyChannelId)+'/proxy?url='+encodeURIComponent(data.url);
+            data.hevc=''; data.hevcProxy='';
+          }
           writeJson(res,200,data,AUTH_ENABLED?{'Set-Cookie':buildSessionCookieHeader(req,session)}:{});
           return;
         }

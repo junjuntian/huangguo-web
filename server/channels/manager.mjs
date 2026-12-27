@@ -1,4 +1,5 @@
 import { createYouziAdapter } from './adapters/youzi.mjs';
+import { createYeguoAdapter } from './adapters/yeguo.mjs';
 // 自定义多数据源频道管理器
 // 仅从环境变量 CUSTOM_CHANNELS_FILE 或 CUSTOM_CHANNELS_JSON 加载配置，代码库零硬编码第三方站点。
 
@@ -10,6 +11,7 @@ import { createPaginatedApiAdapter } from './adapters/paginatedApi.mjs';
 import { createAggregateAdapter } from './adapters/aggregate.mjs';
 
 function buildAdapter(cfg, resolveChannels) {
+  if (cfg.adapter === 'yeguo') return createYeguoAdapter(cfg);
   if (cfg.adapter === 'youzi') return createYouziAdapter(cfg);
   if (cfg.adapter === 'official-link') {
     const url = new URL(cfg.site);
@@ -145,6 +147,7 @@ export function createChannelManager(env = process.env) {
   }
 
   async function proxyMedia(ch, targetUrl, origin, raw = false) {
+    const originalUrl = targetUrl;
     if (!isAllowedProxyTarget(ch, targetUrl)) {
       return { status: 403, contentType: 'application/json', body: Buffer.from(JSON.stringify({ error: 'Proxy host not allowed' })) };
     }
@@ -172,6 +175,8 @@ export function createChannelManager(env = process.env) {
     }
     const buf = Buffer.concat(chunks);
     if (raw || !r.ok) return { status: r.status, contentType: ct, body: buf, url:targetUrl };
+    const image = ch.adapter.transformImage?.(originalUrl, buf);
+    if (image) return image;
 
     // m3u8 自动重写分片与密钥 URI 走同频道代理，确保 Referer 透传
     if (buf.subarray(0, 7).toString('utf8') === '#EXTM3U') {

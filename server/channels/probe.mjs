@@ -84,7 +84,6 @@ export async function inspectHls(url, read, decoder=decode) {
     if(seg.init) data=Buffer.concat([await aux(seg.init),data]);
     const f=await decoder(data);
     frames.push(f);
-    if(Math.min(f[0],f[1])<720) break;
   }
   return {duration,pixels:Math.min(...frames.map(([w,h])=>Math.min(w,h))),
     speed:Math.round(bytes*8/Math.max(ms,1)),hashes:frames.map(f=>f[2]),variant};

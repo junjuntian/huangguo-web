@@ -53,7 +53,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=feed2"></script>
+<script src="app.js?v=catalog3"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = {
@@ -63,7 +63,7 @@ const STATE = {
   q: '',
   page: 0,
   pages: 1,
-  remaining: [], seen: new Set(), loading: false
+  seen: new Set(), loading: false
 };
 
 function customCardHtml(item) {
@@ -114,7 +114,7 @@ function showMore(label) {
 
 async function loadPage(reset) {
   if (!STATE.ch || (!reset && STATE.loading)) return;
-  if (!reset && !STATE.remaining.length && STATE.page >= STATE.pages) return;
+  if (!reset && STATE.page >= STATE.pages) return;
   const version = ++listVersion;
   requestController?.abort();
   requestController = new AbortController();
@@ -123,52 +123,43 @@ async function loadPage(reset) {
   const grid = $('#grid');
   const footer = $('#load-more');
   if (reset) {
-    STATE.remaining = [];
     STATE.seen = new Set();
     emptyPages = 0;
     grid.innerHTML = '';
   }
   const before = grid.childElementCount;
   const progress = () => setStatus($('#status'),
-    '720P 及以上 · 已显示 ' + grid.childElementCount + ' 条 · 来源第 ' + STATE.page + ' 页');
+    '已显示 ' + grid.childElementCount + ' 条 · 来源第 ' + STATE.page + ' 页');
   if (reset) setStatus($('#status'), '正在加载频道内容…');
   footer.textContent = '正在加载…';
   try {
-    if (!STATE.remaining.length) {
-      const next = STATE.page + 1;
-      const qs = new URLSearchParams({
-        category: STATE.cat, q: STATE.q, page: String(next), size: String(PAGE_SIZE)
-      });
-      const r = await fetch('/api/custom/' + encodeURIComponent(STATE.ch) + '/list?' + qs, { signal });
-      if (r.status === 401) { location.replace('/login'); return; }
-      const data = await r.json();
-      if (version !== listVersion) return;
-      if (!r.ok) throw Error(data.error || 'HTTP ' + r.status);
-      STATE.page = next;
-      STATE.pages = Number(data.pagecount) || 1;
-      STATE.remaining = data.items || [];
-      if (Number(data.page) < next) {
-        STATE.remaining = [];
-        STATE.pages = next;
-      }
-    }
 
-    // A quality batch is only a transport limit. Drain the page and paint as results arrive.
-    progress();
-    while (STATE.remaining.length) {
-      footer.textContent = '正在核验画质 · 本页剩余 ' + STATE.remaining.length + ' 条';
-      const batch = await verifiedRows(STATE.ch, STATE.remaining.slice(0, 4), STATE.seen, signal);
-      if (version !== listVersion) return;
-      STATE.remaining.splice(0, 4);
-      if (!batch.length) continue;
-      grid.insertAdjacentHTML('beforeend', batch.map(customCardHtml).join(''));
+    const next = STATE.page + 1;
+    const qs = new URLSearchParams({
+      category: STATE.cat, q: STATE.q, page: String(next), size: String(PAGE_SIZE)
+    });
+    const r = await fetch('/api/custom/' + encodeURIComponent(STATE.ch) + '/list?' + qs, { signal });
+    if (r.status === 401) { location.replace('/login'); return; }
+    const data = await r.json();
+    if (version !== listVersion) return;
+    if (!r.ok) throw Error(data.error || 'HTTP ' + r.status);
+    STATE.page = next;
+    STATE.pages = Number(data.pagecount) || 1;
+    if (Number(data.page) < next) STATE.pages = next;
+    const items = (data.items || []).filter(item => {
+      const key = item.quality?.group || 'id:' + item.id;
+      if (STATE.seen.has(key)) return false;
+      STATE.seen.add(key);
+      return true;
+    });
+    if (items.length) {
+      grid.insertAdjacentHTML('beforeend', items.map(customCardHtml).join(''));
       bindCards(grid);
-      progress();
     }
-
+    progress();
     emptyPages = grid.childElementCount === before ? emptyPages + 1 : 0;
     if (STATE.page >= STATE.pages) {
-      footer.textContent = grid.childElementCount ? '已加载全部内容' : '暂无通过画质检测的内容';
+      footer.textContent = grid.childElementCount ? '已加载全部内容' : '暂无内容';
       return;
     }
     showMore('继续加载更多');

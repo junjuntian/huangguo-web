@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { inspectHls, highestVariant } from './probe.mjs';
+import { inspectHls } from './probe.mjs';
 
-const cutoff = 720;
 const distance = (a,b) => (BigInt('0x'+a)^BigInt('0x'+b)).toString(2).replace(/0/g,'').length;
 export function sameVideo(a,b) {
   if (Math.abs(a.duration-b.duration)>1.5 || a.hashes.length!==2 || b.hashes.length!==2) return false;
@@ -47,7 +46,7 @@ export function createQuality(manager, primary, path, inspect=inspectHls) {
     return [{channelId:id,itemId:String(item)}];
   }
   const identity=(line,ep)=>JSON.stringify([line.channelId,line.itemId,String(ep)]);
-  async function measure(line,ep){
+  async function measure(line,ep,play){
     const key=identity(line,ep);
     if(fresh(records.get(key))) return records.get(key);
     if(running.has(key)) return running.get(key);
@@ -55,13 +54,12 @@ export function createQuality(manager, primary, path, inspect=inspectHls) {
       let row={key,...line,ep:String(ep),pixels:0,until:Date.now()+120000};
       try {
         const ch=channel(line.channelId);
-        const play=await ch.adapter.play(line.itemId,ep);
         const q=await inspect(play.url,u=>manager.proxyMedia(ch,u,'',true));
         row={...row,pixels:q.pixels,master:!!q.variant,duration:q.duration,hashes:q.hashes,speed:q.speed,
           until:Date.now()+12*3600000,group:randomUUID()};
-        if(q.pixels>=cutoff) {
+        if(q.pixels>0) {
           for(const prev of records.values()){
-            if(fresh(prev) && prev.pixels>=cutoff && sameVideo(row,prev)) {
+            if(fresh(prev) && prev.pixels>0 && sameVideo(row,prev)) {
               row.group=prev.group;break;
             }
           }
@@ -76,43 +74,41 @@ export function createQuality(manager, primary, path, inspect=inspectHls) {
     return work;
   }
   function options(rows){
-    const groups=new Set(rows.filter(r=>r.pixels>=cutoff).map(r=>r.group));
+    const groups=new Set(rows.filter(r=>r.pixels>0).map(r=>r.group));
     return [...records.values()].filter(r=>fresh(r)&&groups.has(r.group)&&channel(r.channelId)).sort(bestFirst);
   }
-  async function check(id,item,ep='1'){
-    const results=await Promise.all(lines(id,item).map(l=>measure(l,ep)));
-    return options(results);
+  function cached(id,item,ep='1'){
+    return lines(id,item).map(l=>records.get(identity(l,ep))).filter(r=>fresh(r)&&r.pixels>0);
   }
   return {
-    async summary(id,items){
-      const groups=await Promise.all(items.map(x=>check(id,x)));
-      return groups.map(rows=>{
-        const r=options(rows)[0];
-        return r ? {group:r.group,pixels:r.pixels,speed:r.speed,source:r.channelId} : null;
-      });
+    cachedInfo(id,item){
+      const r=cached(id,item)[0];
+      return r ? {group:r.group,pixels:r.pixels} : undefined;
     },
-    async play(id,item,ep,preferred){
-      let choices=await check(id,item,ep);
-      if(!choices.length) throw Error('未验证到 720P 以上可用线路');
+    async play(id,item,ep,preferred,original){
+      const choices=options(cached(id,item,ep));
+      for(const line of lines(id,item)){
+        if(!choices.some(x=>x.channelId===line.channelId && x.itemId===line.itemId)){
+          choices.push({...line,ep});
+        }
+      }
       if(preferred) choices.sort((a,b)=>Number(b.channelId===preferred)-Number(a.channelId===preferred));
+      let failure;
       for(const row of choices){
         const ch=channel(row.channelId);
         try{
-          const p=await ch.adapter.play(row.itemId,row.ep);
-          if (row.master) {
-            // Re-resolve signed manifests at playback time. Never persist playback URLs.
-            const playlist=await manager.proxyMedia(ch,p.url,'',true);
-            const manifest=playlist.body.toString('utf8');
-            if (playlist.status!==200 || !manifest.includes('#EXTM3U')) continue;
-            const media=highestVariant(manifest,playlist.url||p.url);
-            if (media) p.url=media;
-          }
+          const p=original && row.channelId===id && row.itemId===item ? original :
+            await ch.adapter.play(row.itemId,row.ep,preferred);
+          if(!p.url) continue;
+          // Analysis is for future selections. Playback never waits for a frame.
+          measure({channelId:row.channelId,itemId:row.itemId},row.ep,p).catch(()=>{});
+          if(choices.length===1 && id===ch.id) return {...p,proxyChannelId:ch.id};
           return {...p,preferProxy:true,proxyChannelId:ch.id,activeSource:ch.id,activeSourceName:ch.name,
             lines:choices.map(x=>({channelId:x.channelId,channelName:channel(x.channelId).name,
-              label:channel(x.channelId).name+' · '+x.pixels+'P'}))};
-        }catch{}
+              label:channel(x.channelId).name+(x.pixels?' · '+x.pixels+'P':'')}))};
+        }catch(e){failure=e;}
       }
-      throw Error('高清线路暂不可用');
+      throw failure || Error('暂无可用播放线路');
     }
   };
 }

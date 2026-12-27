@@ -48,6 +48,10 @@
 .adm-msg{min-height:20px;margin-top:10px;font-size:13px;color:#4ade80}
 .adm-msg.err{color:#ff6b6b}
 
+.adm-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.adm-head h3{margin:0}
+.adm-traffic{font-variant-numeric:tabular-nums;white-space:nowrap;line-height:1.65}
+#traffic-note{line-height:1.6;margin-bottom:12px}
 .adm-table-wrap{overflow-x:auto}
 .adm-table{width:100%;border-collapse:collapse;font-size:13px}
 .adm-table th,.adm-table td{padding:12px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
@@ -131,7 +135,11 @@
 
     <!-- 账户列表 -->
     <div class="adm-card">
-      <h3>现有账户</h3>
+      <div class="adm-head">
+        <h3>现有账户</h3>
+        <button class="adm-btn sm" type="button" id="refresh-traffic">刷新流量</button>
+      </div>
+      <div class="adm-sub" id="traffic-note" role="status"></div>
       <div class="adm-table-wrap">
         <table class="adm-table">
           <thead>
@@ -141,11 +149,12 @@
               <th>备注</th>
               <th>状态</th>
               <th>最近登录</th>
+              <th>流量统计</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody id="user-tbody">
-            <tr><td colspan="6" class="adm-sub">加载中…</td></tr>
+            <tr><td colspan="7" class="adm-sub">加载中…</td></tr>
           </tbody>
         </table>
       </div>
@@ -232,11 +241,30 @@ async function apiJson(url, options) {
   return data;
 }
 
+function formatBytes(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+  return Number(bytes.toFixed(i ? 2 : 0)) + ' ' + units[i];
+}
+
+function trafficCell(t) {
+  if (!t) return '—';
+  return `<strong>累计 ${formatBytes(t.total)}</strong>
+    <div class="adm-sub">今日 ${formatBytes(t.today)} · 本月 ${formatBytes(t.month)}</div>
+    <div class="adm-sub">上传 ${formatBytes(t.upload)} · 下载 ${formatBytes(t.download)}</div>`;
+}
+
+$('#refresh-traffic').addEventListener('click', loadUsers);
 async function loadUsers() {
   const tbody = $('#user-tbody');
   try {
     const data = await apiJson('/api/admin/users');
     const users = Array.isArray(data.users) ? data.users : [];
+    const start = new Date(data.trafficSince).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+    $('#traffic-note').textContent = data.trafficSince
+      ? `${data.trafficError ? '流量存储异常，数据可能不完整。' : ''}自 ${start} 起统计（北京时间）。仅计登录后经本站传输的正文，含代理播放，不含第三方直连。刷新可查看最新用量。`
+      : '';
     $('#user-count').textContent = `共 ${users.length} 个账户`;
     tbody.innerHTML = users.map((u) => {
       const isAdmin = u.role === 'admin' || u.managedByEnv;
@@ -259,12 +287,13 @@ async function loadUsers() {
         <td>${esc(u.note || '—')}</td>
         <td>${statusBadge}</td>
         <td>${loginInfo}</td>
+        <td class="adm-traffic">${trafficCell(u.traffic)}</td>
         <td>${ops}</td>
       </tr>`;
     }).join('');
     bindRowActions();
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="6" class="adm-msg err">${esc(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="adm-msg err">${esc(err.message)}</td></tr>`;
   }
 }
 

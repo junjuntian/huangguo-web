@@ -100,6 +100,9 @@ git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
 
 ### 多用户账户管理后台（`/admin.html`）
 
+- 「刷新流量」读取每个账户的今日、本月及累计用量，按北京时间换日、换月。自启用起按应用层请求与响应正文字节累加（含登录成功、静态资源、API、代理媒体）。不计第三方直连、浏览器本地缓存命中、HTTP 头和 TLS 等开销。反代压缩或播放中断时与实际网络流量会有差异。
+- 单进程每 5 秒及正常退出时原子保存至 `AUTH_USERS_FILE` 同目录的 `traffic.json`，可用 `AUTH_TRAFFIC_FILE` 指定独立文件。删除账号会删除其统计。存储异常时页面提示，若读取失败先检查文件权限与备份，恢复后重启。回归测试运行 `node scripts/test-traffic.mjs`。
+
 - 仅管理员（`AUTH_USER` / `AUTH_PASS`）登录后在导航栏可见「账户管理」入口；普通朋友账号完全看不到入口，直访 `/admin.html` 或 `/api/admin/*` 一律返回 `403`。
 - 功能：新建账户（支持一键生成 12 位强密码）、一次性分享文案复制（访问地址/账号/密码）、修改备注、重设密码、启用/禁用、删除，并记录最近登录时间与 IP。
 - 安全与会话：密码使用 Node 原生 `scrypt` + 随机盐哈希存储于 `AUTH_USERS_FILE`（生产默认 `/var/lib/huangguo-web/users.json`，权限 `0600`，绝不入 Git）；所有朋友账号同样享 400 天滑动续期永久登录；执行禁用、删除或重设密码后递增 `tokenVersion`，旧设备立即被踢下线。

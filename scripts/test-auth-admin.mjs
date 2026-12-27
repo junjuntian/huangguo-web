@@ -143,6 +143,23 @@ try {
     assert.equal((await fetch(`${baseUrl}/admin.html`, { headers: { Cookie: friendCookie } })).status, 403);
     assert.equal((await fetch(`${baseUrl}/api/admin/users`, { headers: { Cookie: friendCookie } })).status, 403);
 
+    const stats = async () => {
+      const r = await fetch(`${baseUrl}/api/admin/users`, { headers: { Cookie: adminCookie } });
+      const data = await r.json();
+      assert.ok(Date.parse(data.trafficSince));
+      assert.equal(data.trafficError, false);
+      assert.ok(data.users.find(u => u.role === 'admin').traffic.total > 0);
+      return data.users.find(u => u.username === 'friend1')?.traffic;
+    };
+    const before = await stats();
+    assert.ok(before.upload > 0 && before.download > 0);
+    const page = await fetch(`${baseUrl}/`, { headers: { Cookie: friendCookie } });
+    const size = (await page.arrayBuffer()).byteLength;
+    const after = await stats();
+    assert.equal(after.total, before.total + size);
+    assert.equal(after.download, before.download + size);
+    assert.equal(after.upload, before.upload);
+
     // admin 禁用 friend1 -> 原 Cookie 立即被踢下线
     const rDisable = await fetch(`${baseUrl}/api/admin/users/friend1`, {
       method: 'PATCH',
@@ -160,6 +177,7 @@ try {
       headers: { Cookie: adminCookie }
     });
     assert.equal(rDel.status, 200);
+    assert.equal(await stats(), undefined);
 
     console.log('[PASS] Auth & Admin: scrypt storage, admin CRUD, 403 isolation, instant kick on disable/reset/delete, 400-day Cookie, legacy perm token compat');
   } finally {

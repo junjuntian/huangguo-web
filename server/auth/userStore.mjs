@@ -140,6 +140,7 @@ export function createUserStore({ filePath, adminUser = '', adminPass = '' }) {
       ok: true,
       user: {
         username: found.username,
+        createdAt: found.createdAt || '',
         role: 'user',
         tokenVersion: Number(found.tokenVersion) || 1
       }
@@ -176,6 +177,7 @@ export function createUserStore({ filePath, adminUser = '', adminPass = '' }) {
     if ((Number(found.tokenVersion) || 1) !== Number(tokenVersion)) return null;
     return {
       username: found.username,
+      createdAt: found.createdAt || '',
       role: 'user',
       tokenVersion: Number(found.tokenVersion) || 1
     };

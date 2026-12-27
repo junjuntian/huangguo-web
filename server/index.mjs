@@ -15,6 +15,7 @@ import crypto, { webcrypto } from 'node:crypto';
 import worker, { primaryMedia } from '../worker/index.js';
 import { createQuality } from './channels/quality.mjs';
 import { createChannelManager } from './channels/manager.mjs';
+import { createTrafficStore } from './auth/traffic.mjs';
 import { createUserStore } from './auth/userStore.mjs';
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
@@ -41,6 +42,11 @@ const SESSION_COOKIE = 'sid_auth';
 // 浏览器 Cookie Max-Age 上限为 400 天（34560000 秒）；配合每次访问自动滑动续期，实现事实上的永久登录
 const SESSION_TTL_SEC = Number(process.env.AUTH_TTL_SEC || 400 * 24 * 3600);
 const AUTH_USERS_FILE = (process.env.AUTH_USERS_FILE || '/var/lib/huangguo-web/users.json').trim();
+const traffic = createTrafficStore(process.env.AUTH_TRAFFIC_FILE || path.join(path.dirname(AUTH_USERS_FILE), 'traffic.json'));
+setInterval(traffic.flush, 5000).unref();
+process.on('exit', traffic.flush);
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(0));
+
 const userStore = createUserStore({
   filePath: AUTH_USERS_FILE,
   adminUser: AUTH_USER,
@@ -292,7 +298,11 @@ async function handleAdminApi(req, res, reqUrl, session) {
   const sub = reqUrl.pathname.slice('/api/admin'.length) || '/';
   try {
     if (sub === '/users' && req.method === 'GET') {
-      writeJson(res, 200, { users: userStore.listUsers() }, extra);
+      writeJson(res, 200, {
+        users: userStore.listUsers().map(u => ({ ...u, traffic: traffic.summary(u) })),
+        trafficSince: traffic.since,
+        trafficError: traffic.error
+      }, extra);
       return;
     }
 
@@ -326,7 +336,9 @@ async function handleAdminApi(req, res, reqUrl, session) {
 
     if (userMatch && req.method === 'DELETE') {
       const target = decodeURIComponent(userMatch[1]);
+      const old = userStore.listUsers().find(u => u.username.toLowerCase() === target.toLowerCase());
       const deleted = userStore.deleteUser(target);
+      if (old) traffic.remove(old);
       writeJson(res, 200, deleted, extra);
       return;
     }
@@ -487,11 +499,14 @@ const server = http.createServer(async (req, res) => {
 
       loginAttempts.delete(ip);
       userStore.recordLogin(authRes.user.username, ip);
+      traffic.track(authRes.user, req, res, raw?.length || 0);
       writeJson(res, 200, { ok: true }, { 'Set-Cookie': buildSessionCookieHeader(req, authRes.user) });
       return;
     }
 
     if (pathname === '/auth/logout' && req.method === 'POST') {
+      const user = getSession(req);
+      if (user) traffic.track(user, req, res);
       const cookieParts = [
         `${SESSION_COOKIE}=`,
         'Path=/',
@@ -509,6 +524,7 @@ const server = http.createServer(async (req, res) => {
       if (!sess) {
         writeJson(res, 200, { authenticated: false, authEnabled: AUTH_ENABLED });
       } else {
+        traffic.track(sess, req, res);
         writeJson(res, 200, { authenticated: true, authEnabled: AUTH_ENABLED, username: sess.username, role: sess.role });
       }
       return;
@@ -530,6 +546,8 @@ const server = http.createServer(async (req, res) => {
       writeLoginPage(res, 200);
       return;
     }
+
+    traffic.track(session, req, res);
 
     // 2.5 账户管理后台接口（仅 admin 可访问）
     if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {

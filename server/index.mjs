@@ -12,12 +12,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import crypto, { webcrypto } from 'node:crypto';
-import worker from '../worker/index.js';
+import worker, { primaryMedia } from '../worker/index.js';
+import { createQuality } from './channels/quality.mjs';
 import { createChannelManager } from './channels/manager.mjs';
 import { createUserStore } from './auth/userStore.mjs';
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 const channelManager = createChannelManager(process.env);
+const mainChannel = {
+  id:'main',name:'黄果',adapter:{play:(id,ep)=>primaryMedia(id,ep,process.env)},
+  userAgent:'Mozilla/5.0',referer:(process.env.SITE_URL || 'https://huangguoai.io')+'/',
+  allowedMediaHosts:(process.env.HG_PRIMARY_HOSTS||'bustvg.cn,bnghgs.cn').split(',')
+};
+const hd = process.env.HG_QUALITY_CACHE && createQuality(channelManager,mainChannel,process.env.HG_QUALITY_CACHE);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -335,6 +342,13 @@ async function handleCustomApi(req, res, reqUrl, session) {
   const sub = reqUrl.pathname.slice('/api/custom'.length) || '/';
   const extra = AUTH_ENABLED ? { 'Set-Cookie': buildSessionCookieHeader(req, session) } : {};
 
+  if (sub === '/quality' && req.method === 'POST') {
+    const {channel,ids} = JSON.parse((await readBody(req,8192)).toString());
+    if (!Array.isArray(ids) || ids.length>8 || ids.some(id=>typeof id!=='string'||id.length>160)) {
+      writeJson(res,400,{error:'检测参数无效'},extra);return;
+    }
+    writeJson(res,200,{results:hd ? await hd.summary(channel,ids) : null},extra);return;
+  }
   if (sub === '/channels' || sub === '/') {
     writeJson(res, 200, { channels: channelManager.listChannels() }, extra);
     return;
@@ -349,7 +363,7 @@ async function handleCustomApi(req, res, reqUrl, session) {
   const parts = sub.split('/').filter(Boolean);
   const channelId = decodeURIComponent(parts[0] || '');
   const action = parts[1] || '';
-  const ch = channelManager.getChannel(channelId);
+  const ch = channelId==='main' && action==='proxy' ? mainChannel : channelManager.getChannel(channelId);
   if (!ch) {
     writeJson(res, 404, { error: '频道不存在或未启用' }, extra);
     return;
@@ -389,7 +403,7 @@ async function handleCustomApi(req, res, reqUrl, session) {
     const itemId = reqUrl.searchParams.get('id') || decodeURIComponent(parts[2] || '');
     const ep = reqUrl.searchParams.get('ep') || '1';
     const preferredSource = reqUrl.searchParams.get('source') || '';
-    const info = await ch.adapter.play(itemId, ep, preferredSource);
+    const info = hd ? await hd.play(ch.id,itemId,ep,preferredSource) : await ch.adapter.play(itemId, ep, preferredSource);
     const proxyChId = info.proxyChannelId || ch.id;
     const proxy = `${origin}/api/custom/${encodeURIComponent(proxyChId)}/proxy?url=${encodeURIComponent(info.url)}`;
     writeJson(res, 200, {
@@ -545,6 +559,17 @@ const server = http.createServer(async (req, res) => {
         body
       });
       const webRes = await worker.fetch(webReq, process.env);
+      if (hd && pathname==='/api/play' && webRes.ok) {
+        const data=await webRes.clone().json();
+        if (data.id) {
+          const selected=await hd.play('main',String(data.id),String(data.ep||1));
+          data.url=selected.url;
+          data.proxy=reqUrl.origin+'/api/custom/'+encodeURIComponent(selected.proxyChannelId)+'/proxy?url='+encodeURIComponent(data.url);
+          data.hevc=''; data.hevcProxy='';
+          writeJson(res,200,data,AUTH_ENABLED?{'Set-Cookie':buildSessionCookieHeader(req,session)}:{});
+          return;
+        }
+      }
       res.statusCode = webRes.status;
       for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) res.setHeader(k, v);
       webRes.headers.forEach((value, key) => res.setHeader(key, value));

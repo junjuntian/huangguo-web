@@ -130,3 +130,11 @@ git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
 6. 精东影业（`jingdong`）
 7. 天美传媒（`tianmei`）
 8. 蜜桃传媒（`mitao`）
+
+### 720P 检测与跨源选片
+
+- hg 的 systemd 覆盖配置设置 HG_AV_LIB（只读 Python PyAV 19.1.0 安装目录）和 HG_QUALITY_CACHE（www-data 可写的独立 JSON 文件）。启用前在服务用户下验证 python3 可导入 av。服务器取样仅通过已配置白名单，主站媒体域名使用 HG_PRIMARY_HOSTS 逗号分隔。生产频道清单单独放在 /etc/huangguo-channels.json。
+- 列表按需调用登录保护的 POST /api/custom/quality，每次至多 8 个 ID，共享两条探测任务。多集按第一集筛选，每次点播再校验对应集。短边低于 720 或检测失败不展示，失败两分钟后可重试。检测结果保存 12 小时，至多 12000 条。没有下载保存整片，也不清理用户的收藏和历史。
+- 探测 HLS 时选择高分辨率变体，按时长的 50% 和 80% 取分片，解码首帧比较短边。缓存两张 256 位差值哈希、片长及 hg 获取分片的平均吞吐率。时长相差不超过 1.5 秒、两点哈希距离各不超过 16 且画面有变化时归组。相同列表去重，各来源仍可独立浏览，点播优先选择已测同片中短边更高、同分辨率吞吐率更高的线路。不同剪辑、片头或水印有可能影响识别，分片码率和延迟会变化。
+- aggregate 的 verifyContent=true 保留候选到实际检测后再折叠，配置 sources 控制检索范围。MacCMS 的 defaultCategory 用于推荐页，cacheRows 复用详情列表。youzi 使用访客会话，Cookie 只在内存保留。official-link 仅打开外部官网，不参与代理、聚合和画质筛选。
+- 运行 node scripts/test-quality.mjs 和 scripts 下其他 test-*.mjs。回滚时一并恢复频道文件、移除本次新增的 systemd 覆盖文件并 daemon-reload，恢复对应代码后重启服务。

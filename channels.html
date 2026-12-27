@@ -53,7 +53,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261227b"></script>
+<script src="app.js?v=hd1"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = {
@@ -64,12 +64,12 @@ const STATE = {
   page: 0,
   pages: 1,
   total: 0,
-  loading: false
+  remaining: [], seen: new Set(), loading: false
 };
 
 function customCardHtml(item) {
   const compositeId = `custom:${STATE.ch}:${item.id}`;
-  const subParts = [];
+  const subParts = item.quality ? [item.quality.pixels+'P'] : [];
   if (item.author) subParts.push(item.author);
   if (item.duration) subParts.push(item.duration);
   if (!subParts.length && Array.isArray(item.tags) && item.tags.length) subParts.push(item.tags.slice(0, 2).join(' · '));
@@ -106,42 +106,56 @@ async function loadCategories() {
 let listVersion = 0;
 async function loadPage(reset) {
   if ((!reset && STATE.loading) || !STATE.ch) return;
-  if (!reset && STATE.page >= STATE.pages) return;
+  if (!reset && !STATE.remaining.length && STATE.page >= STATE.pages) return;
   const version = ++listVersion;
   STATE.loading = true;
   const grid = $('#grid');
-  setStatus($('#status'), reset ? '正在加载频道内容…' : '正在自动加载下一页…');
+  if (reset) {
+    STATE.remaining=[]; STATE.seen=new Set();
+    grid.innerHTML=''; $('#load-more').innerHTML='';
+  }
+  setStatus($('#status'), '正在核验正片画质，仅展示 720P 及以上…');
   try {
-    const next = reset ? 1 : STATE.page + 1;
-    const qs = new URLSearchParams({
-      category: STATE.cat,
-      q: STATE.q,
-      page: String(next),
-      size: String(PAGE_SIZE)
-    });
-    const r = await fetch(`/api/custom/${encodeURIComponent(STATE.ch)}/list?` + qs.toString());
-    if (r.status === 401) { location.replace('/login'); return; }
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      throw Error(err.error || ('HTTP ' + r.status));
+    if (!STATE.remaining.length) {
+      const next = reset ? 1 : STATE.page + 1;
+      const qs = new URLSearchParams({
+        category: STATE.cat,
+        q: STATE.q,
+        page: String(next),
+        size: String(PAGE_SIZE)
+      });
+      const r = await fetch(`/api/custom/${encodeURIComponent(STATE.ch)}/list?` + qs.toString());
+      if (r.status === 401) { location.replace('/login'); return; }
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw Error(err.error || ('HTTP ' + r.status));
+      }
+      const d = await r.json();
+      if (version !== listVersion) return;
+      STATE.remaining = d.items || [];
+      STATE.page = d.page || next;
+      STATE.pages = d.pagecount || 1;
+      STATE.total = d.total || STATE.remaining.length;
     }
-    const d = await r.json();
-    if (version !== listVersion) return;
-    const list = d.items || [];
-    STATE.page = d.page || next;
-    STATE.pages = d.pagecount || 1;
-    STATE.total = d.total || list.length;
+    const list=[];
+    for(let pass=0; pass<3 && !list.length && STATE.remaining.length; pass++) {
+      const batch = await verifiedRows(STATE.ch,STATE.remaining.slice(0,4),STATE.seen);
+      if(version!==listVersion) return;
+      STATE.remaining.splice(0,4);
+      list.push(...batch);
+    }
 
     if (reset) grid.innerHTML = '';
     if (!list.length && reset) {
-      grid.innerHTML = '<div class="empty">当前筛选条件下暂无内容</div>';
+      grid.innerHTML = '<div class="empty">本批暂无通过检测的高清视频</div>';
     } else if (list.length) {
+      grid.querySelector('.empty')?.remove();
       grid.insertAdjacentHTML('beforeend', list.map(customCardHtml).join(''));
       bindCards(grid);
     }
     const shown = grid.querySelectorAll('.card').length;
-    setStatus($('#status'), `共 ${STATE.total} 条 · 已加载 ${shown} 条 · 第 ${STATE.page}/${STATE.pages} 页`);
-    $('#load-more').innerHTML = STATE.page >= STATE.pages || !list.length
+    setStatus($('#status'), `720P 及以上 · 已显示 ${shown} 条 · 来源第 ${STATE.page} 页`);
+    $('#load-more').innerHTML = STATE.page >= STATE.pages && !STATE.remaining.length
       ? '<div class="done">已加载全部内容</div>'
       : '<button id="more" type="button">继续加载更多</button>';
     const more = $('#more');
@@ -162,6 +176,19 @@ function resetList() {
 async function selectChannel(chId) {
   const found = STATE.channels.find((c) => c.id === chId) || STATE.channels[0];
   if (!found) return;
+  if (found.externalUrl) {
+    $('#grid').innerHTML='';
+    ++listVersion;
+    STATE.ch='';STATE.loading=false;
+    $('#heading').textContent=found.name;
+    $('#cat-tabs').innerHTML='';$('#load-more').innerHTML='';
+    $('#ch-desc').textContent='原站播放，站外画质未经验证';
+    const link=document.createElement('a');
+    link.href=found.externalUrl;link.target='_blank';link.rel='noopener noreferrer';
+    link.textContent='前往野果短剧官网 ↗';
+    $('#status').replaceChildren(link);
+    return;
+  }
   STATE.ch = found.id;
   STATE.cat = 'all';
   STATE.q = '';

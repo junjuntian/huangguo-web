@@ -104,7 +104,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261227b"></script>
+<script src="app.js?v=hd1"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = {
@@ -245,15 +245,15 @@ async function loadPage(reset) {
     STATE.total = d.total || (reset ? list.length : shownBefore + list.length);
     if (reset) grid.innerHTML = '';
     if (!list.length && reset) {
-      grid.innerHTML = '<div class="empty">该分类暂无内容</div>';
+      grid.innerHTML = '<div class="empty">本页暂无已验证的高清内容</div>';
     } else if (list.length) {
       grid.insertAdjacentHTML('beforeend', gridHtml(list));
       bindCards(grid);
       if (!STATE.heroItem && list[0]) renderHero(list[0]);
     }
     const shown = grid.querySelectorAll('.card').length;
-    setStatus($('#status'), `共 ${STATE.total} 部 · 已加载 ${shown} 部 · 第 ${STATE.page}/${STATE.pages} 页`);
-    $('#load-more').innerHTML = STATE.page >= STATE.pages || !list.length
+    setStatus($('#status'), `720P 及以上 · 已加载 ${shown} 部 · 第 ${STATE.page}/${STATE.pages} 页`);
+    $('#load-more').innerHTML = STATE.page >= STATE.pages
       ? '<div class="done">已加载全部内容</div>'
       : '<button id="more" type="button">继续加载更多</button>';
     const more = $('#more');

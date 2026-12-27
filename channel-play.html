@@ -109,7 +109,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261227b"></script>
+<script src="app.js?v=hd1"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 let hlsPlayer = null;
@@ -494,15 +494,15 @@ async function init() {
     (it.tags || []).slice(0, 6).forEach((t) => pills.push(`<span class="nf-pill">${esc(t)}</span>`));
     $('#meta-pills').innerHTML = pills.join('');
 
-    if (Array.isArray(it.related) && it.related.length) {
+    if (Array.isArray(it.related) && it.related.length) verifiedRows(DATA.ch,it.related).then(rows=>{
       $('#related-sec').hidden = false;
-      $('#related').innerHTML = it.related.map((x) => {
+      $('#related').innerHTML = rows.map((x) => {
         const cid = `custom:${DATA.ch}:${x.id}`;
         const pic = x.cover ? `<img src="${esc(x.cover)}" loading="lazy" alt="${esc(x.title)}">` : '<div class="cover-empty">CH</div>';
         return `<article class="card" data-id="${esc(cid)}" data-name="${esc(x.title)}" data-pic="${esc(x.cover || '')}"><div class="cover">${pic}</div><div class="card-body"><h3>${esc(x.title)}</h3><p>${esc(x.author || x.duration || '')}</p></div></article>`;
       }).join('');
       bindCards($('#related'));
-    }
+    }).catch(()=>{});
 
     syncFavButton();
     $('#btn-fav').onclick = () => {

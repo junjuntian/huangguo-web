@@ -1,5 +1,5 @@
 // 通用多源聚合适配器（adapter: "aggregate"）
-// 能力：跨源并发搜索/拉取、标题规范化自动去重、同一视频多线路合并、单线路失败自动换源。
+// 能力：跨源并发搜索/拉取、按源保留候选，交由画面检测去重、同一视频多线路合并、单线路失败自动换源。
 // 不硬编码任何具体站点，所有子源均通过配置文件中的 sources 引用已配置的自定义频道。
 
 import crypto from 'node:crypto';
@@ -37,9 +37,21 @@ export function createAggregateAdapter(cfg, resolveChannels) {
   function getActiveSources() {
     const all = resolveChannels();
     if (sourceIds.length) {
-      return sourceIds.map((id) => all.get(id)).filter((ch) => ch && ch.adapterType !== 'aggregate');
+      return sourceIds.map((id) => all.get(id)).filter((ch) => ch && ch.adapterType !== 'aggregate' && !ch.adapter.externalUrl);
     }
-    return Array.from(all.values()).filter((ch) => ch.adapterType !== 'aggregate');
+    return Array.from(all.values()).filter((ch) => ch.adapterType !== 'aggregate' && !ch.adapter.externalUrl);
+  }
+
+  function restoredLine(id) {
+    if(!cfg.verifyContent || !String(id).startsWith('src_')) return null;
+    try {
+      const [channelId,itemId]=JSON.parse(Buffer.from(id.slice(4),'base64url').toString());
+      const ch=getActiveSources().find(c=>c.id===channelId);
+      if(ch && typeof itemId==='string' && /^[a-z0-9_-]+$/i.test(itemId)) {
+        return {channelId,itemId,channelName:ch.name,proxyMedia:ch.proxyMedia};
+      }
+    } catch {}
+    return null;
   }
 
   function mergeItems(entries) {
@@ -48,7 +60,7 @@ export function createAggregateAdapter(cfg, resolveChannels) {
 
     for (const { ch, item } of entries) {
       if (!item || !item.id || !item.title) continue;
-      const key = normalizeDedupKey(item.title) || `${ch.id}:${item.id}`;
+      const key = (!cfg.verifyContent && normalizeDedupKey(item.title)) || `${ch.id}:${item.id}`;
       const line = {
         channelId: ch.id,
         channelName: ch.name,
@@ -57,7 +69,7 @@ export function createAggregateAdapter(cfg, resolveChannels) {
       };
 
       if (!byKey.has(key)) {
-        const aggId = makeAggId(key);
+        const aggId = cfg.verifyContent ? 'src_' + Buffer.from(JSON.stringify([ch.id,String(item.id)])).toString('base64url') : makeAggId(key);
         const merged = {
           id: aggId,
           dedupKey: key,
@@ -125,6 +137,7 @@ export function createAggregateAdapter(cfg, resolveChannels) {
 
   return {
     type: 'aggregate',
+    candidates(id) { return itemMemo.get(String(id))?.lines || [restoredLine(id)].filter(Boolean); },
     async getCategories() {
       return categories.map((c) => ({ id: c.id, name: c.name }));
     },
@@ -154,12 +167,19 @@ export function createAggregateAdapter(cfg, resolveChannels) {
         if (settled[i].status !== 'fulfilled') continue;
         const res = settled[i].value || {};
         if (Number(res.pagecount) > maxPages) maxPages = Number(res.pagecount);
+        if (Number(res.page) !== safePage) continue;
         for (const item of (res.items || [])) {
           collected.push({ ch: sources[i], item });
         }
       }
 
-      const merged = mergeItems(collected);
+      // Interleave providers so a single feed cannot monopolise the first screen.
+      const offsets = new Map();
+      for (const e of collected) {
+        e.order = offsets.get(e.ch.id) || 0;
+        offsets.set(e.ch.id, e.order + 1);
+      }
+      const merged = mergeItems(collected.sort((a,b)=>a.order-b.order));
       const result = {
         items: merged.map(toPublicItem),
         total: merged.length,
@@ -175,8 +195,16 @@ export function createAggregateAdapter(cfg, resolveChannels) {
       return result;
     },
     async detail(id) {
-      const m = itemMemo.get(String(id));
-      if (!m) return null;
+      let m = itemMemo.get(String(id));
+      if (!m) {
+        const restored=restoredLine(id);
+        if(!restored) return null;
+        const ch=resolveChannels().get(restored.channelId);
+        const item=await ch.adapter.detail(restored.itemId);
+        if(!item) return null;
+        m=mergeItems([{ch,item}])[0];
+        if(!m) return null;
+      }
       const all = resolveChannels();
       const firstLine = m.lines[0];
       const firstCh = firstLine ? all.get(firstLine.channelId) : null;

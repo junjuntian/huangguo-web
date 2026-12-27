@@ -599,6 +599,11 @@ function dxPacket(method, path, obj) {
   const bytes = new TextEncoder().encode(obj === undefined ? '' : JSON.stringify(obj));
   return { method, path, body: dxB64(bytes), content_type: obj === undefined ? '' : 'application/json', visitor_id: '' };
 }
+export async function primaryMedia(id,ep,env) {
+  if (!/^\d+$/.test(id) || !/^\d+$/.test(ep)) throw Error('无效剧集');
+  return playViaDx(id,ep,readConfig(env));
+}
+
 async function playViaDx(id, ep, cfg) {
   const r = await dxCall('playback', cfg, dxPacket('POST', '/api/videos/' + id + '/episodes/' + ep + '/playback', {}));
   if (r.status !== 200) {

@@ -380,7 +380,38 @@ function shapeResponse(path, raw) {
   return raw;
 }
 
+async function verifiedRows(channel, list, seen = new Set()) {
+  const verified = [];
+  for (let i=0; i<list.length; i+=4) {
+    const slice=list.slice(i,i+4);
+    const ids=slice.map(x=>String(x.vod_id ?? x.id));
+    const r=await fetch('/api/custom/quality',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({channel,ids})});
+    if(!r.ok) throw Error('画质检测暂时不可用');
+    const {results}=await r.json();
+    if(!results) { verified.push(...slice);continue; }
+    results.forEach((q,k)=>{
+      if(!q || seen.has(q.group)) return;
+      seen.add(q.group);
+      verified.push({...slice[k],quality:q});
+    });
+  }
+  return verified;
+}
+
+const primarySeen = new Map();
 async function api(path, options) {
+  const videoList=/^\/(category\/|search\/|ranks\/|topics\?slug=)/.test(path);
+  const result=await fetchCatalog(videoList ? path.replace(/([?&]size=)\d+/,(_,prefix)=>prefix+'6') : path,options);
+  if(videoList && result.list?.length) {
+    const key=path.replace(/page=\d+/, 'page=');
+    if(!primarySeen.has(key) || !/[?&]page=([2-9]|\d{2,})/.test(path)) primarySeen.set(key,new Set());
+    result.list=await verifiedRows('main',result.list,primarySeen.get(key));
+  }
+  return result;
+}
+
+async function fetchCatalog(path, options) {
   const target = translatePath(path);
   const url = SITE + '/api' + target;
   try {
@@ -616,7 +647,8 @@ async function bootCustomChannelNav() {
     const anchor = nav.querySelector('#nav-fav') || nav.querySelector('a[href*="view=fav"]');
     list.forEach((ch) => {
       const a = document.createElement('a');
-      a.href = 'channels.html?ch=' + encodeURIComponent(ch.id);
+      a.href = ch.externalUrl || 'channels.html?ch=' + encodeURIComponent(ch.id);
+      if(ch.externalUrl){a.target='_blank';a.rel='noopener noreferrer';}
       a.textContent = ch.name;
       a.className = 'nav-custom-ch' + (isChannelsPage && (curCh === ch.id || (!curCh && ch === list[0])) ? ' active' : '');
       if (anchor) nav.insertBefore(a, anchor);

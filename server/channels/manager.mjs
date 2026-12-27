@@ -1,3 +1,4 @@
+import { createYouziAdapter } from './adapters/youzi.mjs';
 // 自定义多数据源频道管理器
 // 仅从环境变量 CUSTOM_CHANNELS_FILE 或 CUSTOM_CHANNELS_JSON 加载配置，代码库零硬编码第三方站点。
 
@@ -9,6 +10,16 @@ import { createPaginatedApiAdapter } from './adapters/paginatedApi.mjs';
 import { createAggregateAdapter } from './adapters/aggregate.mjs';
 
 function buildAdapter(cfg, resolveChannels) {
+  if (cfg.adapter === 'youzi') return createYouziAdapter(cfg);
+  if (cfg.adapter === 'official-link') {
+    const url = new URL(cfg.site);
+    if (url.protocol !== 'https:') throw Error('仅允许 HTTPS');
+    return { externalUrl:url.href, async health() {
+      const res = await fetch(url, { signal:AbortSignal.timeout(9000) });
+      await res.body?.cancel();
+      return { ok:res.ok, detail:'原站入口' };
+    }};
+  }
   if (cfg.adapter === 'chengguo-api') return createChengguoAdapter(cfg);
   if (cfg.adapter === 'maccms-api') return createMacCmsAdapter(cfg);
   if (cfg.adapter === 'static-json') return createStaticJsonAdapter(cfg);
@@ -106,7 +117,7 @@ export function createChannelManager(env = process.env) {
       id: c.id,
       name: c.name,
       description: c.description,
-      adapter: c.adapterType,
+      adapter: c.adapterType, externalUrl:c.adapter.externalUrl,
       proxyMedia: c.proxyMedia,
       proxyCover: c.proxyCover
     }));
@@ -123,6 +134,7 @@ export function createChannelManager(env = process.env) {
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
     // 禁止 SSRF 指向本机或内网地址
     const host = u.hostname.toLowerCase();
+    if (ch.adapter.externalUrl || u.username || u.password || host.includes(':') || /^127\.|^0\./.test(host)) return false;
     if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\./.test(host)) {
       return false;
     }
@@ -132,7 +144,7 @@ export function createChannelManager(env = process.env) {
     return true;
   }
 
-  async function proxyMedia(ch, targetUrl, origin) {
+  async function proxyMedia(ch, targetUrl, origin, raw = false) {
     if (!isAllowedProxyTarget(ch, targetUrl)) {
       return { status: 403, contentType: 'application/json', body: Buffer.from(JSON.stringify({ error: 'Proxy host not allowed' })) };
     }
@@ -140,7 +152,7 @@ export function createChannelManager(env = process.env) {
     if (ch.referer) headers.Referer = ch.referer;
     let r;
     for (let redirects = 0; redirects <= 4; redirects++) {
-      r = await fetch(targetUrl, { headers, redirect: 'manual', signal: AbortSignal.timeout(30000) });
+      r = await fetch(targetUrl, { headers:{...headers,...ch.adapter.mediaHeaders?.(targetUrl)}, redirect: 'manual', signal: AbortSignal.timeout(raw ? 8500 : 30000) });
       if (![301, 302, 303, 307, 308].includes(r.status)) break;
       await r.body?.cancel();
       const location = r.headers.get('location');
@@ -151,8 +163,15 @@ export function createChannelManager(env = process.env) {
       }
     }
     const ct = r.headers.get('content-type') || 'application/octet-stream';
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (!r.ok) return { status: r.status, contentType: ct, body: buf };
+    const chunks = [];
+    let length = 0;
+    for await (const chunk of r.body || []) {
+      length += chunk.length;
+      if (length > (raw ? 12 : 32)*1024*1024) throw Error('媒体分片过大');
+      chunks.push(chunk);
+    }
+    const buf = Buffer.concat(chunks);
+    if (raw || !r.ok) return { status: r.status, contentType: ct, body: buf, url:targetUrl };
 
     // m3u8 自动重写分片与密钥 URI 走同频道代理，确保 Referer 透传
     if (buf.subarray(0, 7).toString('utf8') === '#EXTM3U') {

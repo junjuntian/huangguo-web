@@ -402,7 +402,7 @@ async function verifiedRows(channel, list, seen = new Set()) {
 const primarySeen = new Map();
 async function api(path, options) {
   const videoList=/^\/(category\/|search\/|ranks\/|topics\?slug=)/.test(path);
-  const result=await fetchCatalog(videoList ? path.replace(/([?&]size=)\d+/,(_,prefix)=>prefix+'6') : path,options);
+  const result=await fetchCatalog(videoList && !path.endsWith('&size=10') ? path.replace(/([?&]size=)\d+/,(_,prefix)=>prefix+'6') : path,options);
   if(videoList && result.list?.length) {
     const key=path.replace(/page=\d+/, 'page=');
     if(!primarySeen.has(key) || !/[?&]page=([2-9]|\d{2,})/.test(path)) primarySeen.set(key,new Set());

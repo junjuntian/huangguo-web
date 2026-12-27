@@ -3,6 +3,7 @@ export function createYouziAdapter(cfg) {
   const base = new URL(cfg.site).origin;
   const sessions = new Map();
   let account = '';
+  let pendingAccount;
   const pairs = r => (r.headers.getSetCookie?.() || [r.headers.get('set-cookie') || ''])
     .map(s => s.split(';')[0]).filter(Boolean).join('; ');
   async function request(path, headers = {}, post = false) {
@@ -27,7 +28,7 @@ export function createYouziAdapter(cfg) {
       related: [] };
   }
   async function list({ page = 1, q = '' } = {}) {
-    const path = q ? '/search/?q=' + encodeURIComponent(q) + '&page=' + page :
+    const path = q ? '/search/?q=' + encodeURIComponent(q) + (page>1 ? '&page=' + page : '') :
       '/dramas/' + (page > 1 ? 'page/' + page + '/' : '');
     const html = await (await request(path)).text();
     const rows = new Map();
@@ -37,7 +38,7 @@ export function createYouziAdapter(cfg) {
       const src = a.match(/<img [^>]*src="([^"]+)"/)?.[1];
       if (id && title) rows.set(id,{ id, title, cover: src ? new URL(src, base).href : '' });
     }
-    const pagecount = Math.max(page,...Array.from(html.matchAll(/href="[^"]*(?:\/page\/|[?&]page=)(\d+)/g),m=>Number(m[1])));
+    const pagecount = Math.max(page,...Array.from(html.matchAll(/href="[^"]*(?:\/page\/|(?:[?&]|&amp;)page=)(\d+)/g),m=>Number(m[1])));
     return { items:[...rows.values()], page, pagecount, size:rows.size, total:rows.size };
   }
   return { list, detail, async getCategories(){return [{id:'all',name:'短剧'}];},
@@ -55,7 +56,11 @@ export function createYouziAdapter(cfg) {
       const video = html.match(/data-video="([a-z0-9-]{8,})"/i)?.[1];
       if (!video) throw Error('未公开播放编号');
       const headers = { Origin:base, Referer:base+entry.path, 'Content-Type':'application/json' };
-      if (!account) account = pairs(await request('/api/account/bootstrap',headers,true));
+      if (!account) {
+        pendingAccount ||= request('/api/account/bootstrap',headers,true).then(pairs)
+          .finally(()=>{pendingAccount=undefined;});
+        account=await pendingAccount;
+      }
       let r;
       try {
         r = await request('/api/playback/'+video+'?mode=native',{...headers,Cookie:account},true);

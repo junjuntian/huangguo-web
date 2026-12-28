@@ -480,6 +480,11 @@ function gridHtml(list, opts) {
   return (list || []).map((x) => cardHtml(x, opts)).join('');
 }
 
+function openPlayWindow(url) {
+  const w = window.open(url, '_blank', 'noopener');
+  if (!w) location.href = url;
+}
+
 function bindCards(el, callbacks) {
   if (!el) return;
   const cb = callbacks || {};
@@ -487,16 +492,16 @@ function bindCards(el, callbacks) {
     if (c.dataset.bound) return;
     c.dataset.bound = '1';
     c.onclick = (ev) => {
-      if (ev.target.closest('.card-fav') || ev.target.closest('.card-del')) return;
+      if (ev.target.closest('.card-fav') || ev.target.closest('.card-del') || ev.target.closest('.card-admin-bar')) return;
       const id = c.dataset.id;
       const ep = c.dataset.ep || '1';
       if (/^custom:([^:]+):(.+)$/.test(id)) {
         const m = id.match(/^custom:([^:]+):(.+)$/);
-        location.href = 'channel-play.html?ch=' + encodeURIComponent(m[1]) + '&id=' + encodeURIComponent(m[2]) + '&ep=' + encodeURIComponent(ep);
+        openPlayWindow('channel-play.html?ch=' + encodeURIComponent(m[1]) + '&id=' + encodeURIComponent(m[2]) + '&ep=' + encodeURIComponent(ep));
       } else if (/^topic_/.test(id)) {
         location.href = 'topics.html?slug=' + encodeURIComponent(id.replace('topic_', ''));
       } else {
-        location.href = 'play.html?id=' + encodeURIComponent(id) + '&ep=' + encodeURIComponent(ep);
+        openPlayWindow('play.html?id=' + encodeURIComponent(id) + '&ep=' + encodeURIComponent(ep));
       }
     };
     const favBtn = c.querySelector('.card-fav');

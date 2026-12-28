@@ -104,7 +104,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261228a"></script>
+<script src="app.js?v=20261228b"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = {
@@ -159,7 +159,7 @@ function renderHero(item) {
   $('#hero-play').onclick = () => {
     const p = HGStore.getProgress(item.vod_id);
     const ep = (p && p.ep) ? p.ep : '1';
-    location.href = 'play.html?id=' + encodeURIComponent(item.vod_id) + '&ep=' + encodeURIComponent(ep);
+    openPlayWindow('play.html?id=' + encodeURIComponent(item.vod_id) + '&ep=' + encodeURIComponent(ep));
   };
   $('#hero-fav').onclick = () => {
     HGStore.toggleFav(item);

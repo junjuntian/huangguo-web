@@ -481,8 +481,11 @@ function gridHtml(list, opts) {
 }
 
 function openPlayWindow(url) {
-  const w = window.open(url, '_blank', 'noopener');
-  if (!w) location.href = url;
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.click();
 }
 
 function bindCards(el, callbacks) {

@@ -13,7 +13,7 @@ import { normalizeDedupKey } from './adapters/aggregate.mjs';
 import { sameVideo } from './quality.mjs';
 import { inspectHlsWithFrames } from './probe.mjs';
 
-const NON_REAL_RE = /AI\s*(?:短剧|漫剧|换脸|魔改|生成|原创|动画)|动漫|里番|3D动画|H漫|黄漫|漫画|CG动画|二次元|韩漫|日漫/i;
+const NON_REAL_RE = /(?:^|[^a-z0-9])(?:ai|aigc|deepfake|sora)(?:$|[^a-z0-9])|AI\s*(?:创意|短剧|漫剧|换脸|魔改|生成|原创|动画|视频|合成|去衣|写真|制作|绘图)|糖心短剧|漫剧|动漫|里番|3D动画|H漫|黄漫|漫画|CG动画|二次元|韩漫|日漫|换脸|数字人/i;
 const CODE_RE = /\b([A-Z]{2,6})[-_\s]?(\d{2,5})\b/i;
 const CODE_IGNORE = new Set(['HD', 'FHD', 'UHD', 'MP4', 'TS', 'AV', 'NO', 'EP', 'VOL', 'PART', 'VIP', 'VR', 'POV', 'JOI', 'SM', 'NTR', 'COS', 'JK', 'OL', 'KM', 'MB', 'GB']);
 
@@ -108,10 +108,18 @@ export function normalizeStudioName(rawStudio, title = '', tags = []) {
   return raw || '其他';
 }
 
-export function isNonRealOrBlocked(title, tags = [], description = '') {
-  if (isBlockedContent({ title, tags, description })) return true;
-  const text = `${title || ''}\n${(tags || []).join(' ')}`;
+export function isNonRealOrBlocked(title, tags = [], description = '', extra = {}) {
+  const actor = typeof extra === 'string' ? extra : (extra?.actor || extra?.author || '');
+  const studio = typeof extra === 'object' && extra ? (extra.studio || '') : '';
+  const mergedDesc = [description, actor, studio].filter(Boolean).join('\n');
+  if (isBlockedContent({ title, tags, description: mergedDesc })) return true;
+  const text = `${title || ''}\n${(Array.isArray(tags) ? tags : []).join(' ')}\n${mergedDesc}`;
   return NON_REAL_RE.test(text);
+}
+
+function isItemNonReal(it) {
+  if (!it) return false;
+  return isNonRealOrBlocked(it.title, it.tags, '', { actor: it.actor || it.author, studio: it.studio });
 }
 
 function normActor(name) {
@@ -263,6 +271,11 @@ export function createCuratedStore({
             it.studio = nextStudio;
             normalizedChanged = true;
           }
+          if (it.tier !== 'rejected' && isItemNonReal(it)) {
+            it.tier = 'rejected';
+            it.updatedAt = new Date().toISOString();
+            normalizedChanged = true;
+          }
         }
         if (normalizedChanged) save();
       }
@@ -372,7 +385,7 @@ export function createCuratedStore({
         speed: Number(record.speed || 0),
         alive: true
       }],
-      tier: record.tier || 'pending',
+      tier: record.tier || (isNonRealOrBlocked(record.title, record.tags, '', { actor: record.actor || record.author, studio: record.studio }) ? 'rejected' : 'pending'),
       pinned: !!record.pinned,
       manualOrder: Number(record.manualOrder || 0),
       visionScore: record.visionScore || null,
@@ -410,6 +423,7 @@ export function createCuratedStore({
     const counts = new Map();
     for (const it of state.items) {
       if (it.tier === 'rejected' || (it.pixels || 0) < 720) continue;
+      if (isItemNonReal(it)) continue;
       if (!(it.lines || []).some((l) => l.alive !== false)) continue;
       const name = it.studio || '其他';
       counts.set(name, (counts.get(name) || 0) + 1);
@@ -438,6 +452,7 @@ export function createCuratedStore({
 
     let rows = state.items.filter((it) => {
       if (it.tier === 'rejected') return false;
+      if (isItemNonReal(it)) return false;
       if (isActorBlocked(it)) return false;
       if ((it.pixels || 0) < 720) return false;
       if (!(it.lines || []).some((l) => l.alive !== false)) return false;
@@ -580,6 +595,16 @@ export function createCuratedStore({
         || (rec.normKey && state.items.find((x) => x.normKey === rec.normKey));
       if (!item) { skipped++; continue; }
       if (item.manualReviewed && !overwriteManual) { skipped++; continue; }
+      if (isItemNonReal(item)) {
+        if (item.tier !== 'rejected') {
+          item.tier = 'rejected';
+          item.updatedAt = new Date().toISOString();
+          updated++;
+        } else {
+          skipped++;
+        }
+        continue;
+      }
       const faceScore = Math.max(0, Math.min(10, Number(rec.faceScore) || 0));
       const bodyScore = Math.max(0, Math.min(10, Number(rec.bodyScore) || 0));
       const sharpnessScore = Math.max(0, Math.min(10, Number(rec.sharpnessScore) || 0));
@@ -664,7 +689,7 @@ export function createCuratedStore({
               if (!items.length) break;
               for (const it of items) {
                 if (!it?.id || !it?.title) continue;
-                if (isNonRealOrBlocked(it.title, it.tags)) continue;
+                if (isNonRealOrBlocked(it.title, it.tags, '', { author: it.author, studio: cat === 'all' ? '' : cat })) continue;
                 if (hasSeenLine(ch.id, it.id)) continue;
                 const key = `${ch.id}:${it.id}`;
                 if (seenKeys.has(key)) continue;
@@ -698,7 +723,7 @@ export function createCuratedStore({
             if (!items.length) break;
             for (const it of items) {
               if (!it?.id || !it?.title) continue;
-              if (isNonRealOrBlocked(it.title, it.tags)) continue;
+              if (isNonRealOrBlocked(it.title, it.tags, '', { author: it.author })) continue;
               if (hasSeenLine(ch.id, it.id)) continue;
               const key = `${ch.id}:${it.id}`;
               if (seenKeys.has(key)) continue;

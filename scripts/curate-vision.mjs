@@ -51,10 +51,10 @@ const SYSTEM_PROMPT = [
   'Analyze the provided video frame screenshots strictly and return ONLY one JSON object with these keys:',
   '{"isRealPerson":boolean,"faceVisible":boolean,"faceScore":number,"bodyScore":number,"sharpnessScore":number}',
   'Rules:',
-  '- isRealPerson: true if real human actors, false if anime/cartoon/3D/AI-illustration.',
+  '- isRealPerson: true ONLY for real camera-shot human actors; false for anime/cartoon/3D/CG/AI-illustration OR photorealistic AI-generated video/short-drama/deepfake (plastic smooth skin, AI-generated lighting/overlays/text-heavy drama posters).',
   '- faceVisible: true ONLY if a woman face is clearly visible (not wearing mask/sunglasses, not fully blurred/cropped/turned away).',
   '- faceScore (1-10 integer, calibrate strictly): 5=average, 6=pleasant, 7=pretty, 8=very attractive, 9=stunning model-level, 10=exceptional. If faceVisible is false, faceScore MUST be <= 4.',
-  '- bodyScore (1-10 integer): overall body proportion and figure appeal shown in frame. If body not clearly visible, use 5.',
+  '- bodyScore (1-10 integer, calibrate strictly): 5=average, 6=good, 7=very good, 8=outstanding slim/curvy model figure, 9=exceptional. Do NOT give 8 to everyone. If body not clearly visible, use 5.',
   '- sharpnessScore (1-10 integer): image clarity, lighting, focus (<=3 means blurry/dark/grainy/low-quality).',
   '- Output raw JSON only. No markdown, no explanations.'
 ].join('\n');

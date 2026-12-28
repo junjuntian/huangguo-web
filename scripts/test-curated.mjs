@@ -29,8 +29,17 @@ try {
   assert.equal(normalizeStudioName('蜜桃影像传媒', '任意标题'), '蜜桃传媒');
   assert.equal(normalizeStudioName('玩偶聚合', 'MDX-0123 女荷官'), '麻豆传媒');
   assert.equal(isNonRealOrBlocked('AI短剧《神瞳觉醒》'), true);
+  assert.equal(isNonRealOrBlocked('糖心咖啡馆 第02集', ['巨乳', '糖心短剧'], '', { author: '糖心AI创意短剧' }), true);
+  assert.equal(isNonRealOrBlocked('普通标题', ['糖心短剧']), true);
+  assert.equal(isNonRealOrBlocked('普通标题', [], '', { actor: 'AI创意工坊' }), true);
+  assert.equal(isNonRealOrBlocked('Deepfake 换脸测试'), true);
+  assert.equal(isNonRealOrBlocked('虚拟数字人主播'), true);
   assert.equal(isNonRealOrBlocked('男同体育生'), true);
   assert.equal(isNonRealOrBlocked('极品高颜值露脸模特 1080P'), false);
+  assert.equal(isNonRealOrBlocked('EdMosaic 健身教练与女神', ['国产传媒']), false);
+  assert.equal(isNonRealOrBlocked('Nana_taipei 女王', ['女神'], '', { actor: 'Nana_taipei' }), false);
+  assert.equal(isNonRealOrBlocked('RealThaiSolo 圣诞节', ['mini传媒']), false);
+  assert.equal(isNonRealOrBlocked('18线短剧演员下海实拍', ['探花'], '', { actor: '猫先生' }), false);
 
   // 2. 规则评分权重：颜值露脸清晰 > 身材好清晰 > 戴口罩/偷拍
   const faceScore = computeRuleScore({ title: '麻豆 高颜值露脸女神 中字', pixels: 1080 });
@@ -148,6 +157,47 @@ try {
   assert.equal(store.findById(pendingB.id).tier, 'B');
   assert.equal(store.findById(pendingRej.id).tier, 'rejected');
   assert.ok(effectiveScore(store.findById(pendingItem.id)) > effectiveScore(bodyItem));
+
+  // 3b. 存量非真人 AI 短剧自动清理与防误杀、视觉导入不翻回测试
+  const aiCuratedFile = path.join(tmpDir, 'curated-ai.json');
+  fs.writeFileSync(aiCuratedFile, JSON.stringify({
+    version: 1,
+    actorRules: { boosted: [], blocked: [] },
+    items: [
+      {
+        id: 'cur_ai_1',
+        title: '糖心咖啡馆 第02集',
+        actor: '糖心AI创意短剧',
+        studio: '糖心Vlog',
+        tags: ['巨乳', '糖心短剧'],
+        pixels: 1080,
+        durationSec: 194,
+        tier: 'S',
+        lines: [{ channelId: 'tangxin', channelName: '糖心Vlog', itemId: 'ai1', pixels: 1080, alive: true }]
+      },
+      {
+        id: 'cur_real_1',
+        title: '18线短剧演员下海实拍',
+        actor: '猫先生',
+        studio: '糖心Vlog',
+        tags: ['探花'],
+        pixels: 1080,
+        durationSec: 1156,
+        tier: 'B',
+        lines: [{ channelId: 'tangxin', channelName: '糖心Vlog', itemId: 'r1', pixels: 1080, alive: true }]
+      }
+    ]
+  }));
+  const aiStore = createCuratedStore({ filePath: aiCuratedFile, framesDir });
+  assert.equal(aiStore.findById('cur_ai_1').tier, 'rejected', '加载时应自动将存量 AI 短剧标为 rejected');
+  assert.equal(aiStore.findById('cur_real_1').tier, 'B', '真人短剧演员视频不得误杀');
+  const aiPubIds = aiStore.listPublic({ category: 'all' }).items.map((x) => x.id);
+  assert.ok(!aiPubIds.includes('cur_ai_1'), '公开列表不得包含 AI 短剧');
+  assert.ok(aiPubIds.includes('cur_real_1'), '公开列表应保留真人视频');
+  aiStore.importVisionScores([
+    { id: 'cur_ai_1', isRealPerson: true, faceVisible: true, faceScore: 9, bodyScore: 9, sharpnessScore: 9, model: 'test' }
+  ]);
+  assert.equal(aiStore.findById('cur_ai_1').tier, 'rejected', '视觉导入不得将 AI 短剧翻回非 rejected');
 
   // 4. 管理器 navGroup 与 allowPublicProbe（raw=true 放行公网，raw=false 严格白名单）
   const manager = createChannelManager({

@@ -581,7 +581,7 @@ function bootCoverObserver() {
   hydrateCovers(document.body);
 }
 
-// 仅管理员登录时在导航栏显示「账户管理」入口
+// 仅管理员登录时在导航栏显示「快筛精选」与「账户管理」入口
 async function bootAdminNav() {
   const nav = document.querySelector('.nf-nav');
   if (!nav || nav.dataset.adminNavLoaded) return;
@@ -591,16 +591,27 @@ async function bootAdminNav() {
     if (!r.ok) return;
     const d = await r.json();
     if (!d || !d.authenticated || d.role !== 'admin') return;
+    window.__HG_IS_ADMIN = true;
+
+    const curateLink = document.createElement('a');
+    curateLink.href = 'curate.html';
+    curateLink.textContent = '快筛精选';
+    const isCuratePage = /\/curate(?:\.html)?$/i.test(location.pathname);
+    curateLink.className = 'nav-admin-link' + (isCuratePage ? ' active' : '');
+    nav.appendChild(curateLink);
+
     const a = document.createElement('a');
     a.href = 'admin.html';
     a.textContent = '账户管理';
     const isAdminPage = /\/admin(?:\.html)?$/i.test(location.pathname);
     a.className = 'nav-admin-link' + (isAdminPage ? ' active' : '');
     nav.appendChild(a);
+
+    document.dispatchEvent(new CustomEvent('hg:admin-ready'));
   } catch (e) {}
 }
 
-// 动态加载已启用的自定义频道独立按钮（与主站导航分离）
+// 动态加载已启用的自定义频道独立按钮（支持 navGroup: "more" 折叠进「更多来源 ▾」下拉）
 async function bootCustomChannelNav() {
   const nav = document.querySelector('.nf-nav');
   if (!nav || nav.dataset.customNavLoaded) return;
@@ -614,15 +625,52 @@ async function bootCustomChannelNav() {
     const curCh = new URLSearchParams(location.search).get('ch') || '';
     const isChannelsPage = /\/channels\.html$/i.test(location.pathname);
     const anchor = nav.querySelector('#nav-fav') || nav.querySelector('a[href*="view=fav"]');
-    list.forEach((ch) => {
+
+    const primaryList = list.filter((c) => c.navGroup !== 'more');
+    const moreList = list.filter((c) => c.navGroup === 'more');
+
+    const insertBeforeAnchor = (node) => {
+      if (anchor) nav.insertBefore(node, anchor);
+      else nav.appendChild(node);
+    };
+
+    primaryList.forEach((ch) => {
       const a = document.createElement('a');
       a.href = ch.externalUrl || 'channels.html?ch=' + encodeURIComponent(ch.id);
-      if(ch.externalUrl){a.target='_blank';a.rel='noopener noreferrer';}
+      if (ch.externalUrl) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
       a.textContent = ch.name;
-      a.className = 'nav-custom-ch' + (isChannelsPage && (curCh === ch.id || (!curCh && ch === list[0])) ? ' active' : '');
-      if (anchor) nav.insertBefore(a, anchor);
-      else nav.appendChild(a);
+      a.className = 'nav-custom-ch' + (isChannelsPage && (curCh === ch.id || (!curCh && ch === primaryList[0])) ? ' active' : '');
+      insertBeforeAnchor(a);
     });
+
+    if (moreList.length) {
+      const wrap = document.createElement('div');
+      wrap.className = 'nav-more-wrap';
+      const anyActive = isChannelsPage && moreList.some((c) => c.id === curCh);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'nav-more-btn' + (anyActive ? ' active' : '');
+      btn.textContent = '更多来源 ▾';
+      const menu = document.createElement('div');
+      menu.className = 'nav-more-menu';
+      menu.hidden = true;
+      moreList.forEach((ch) => {
+        const a = document.createElement('a');
+        a.href = ch.externalUrl || 'channels.html?ch=' + encodeURIComponent(ch.id);
+        if (ch.externalUrl) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+        a.textContent = ch.name;
+        if (isChannelsPage && curCh === ch.id) a.className = 'active';
+        menu.appendChild(a);
+      });
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        menu.hidden = !menu.hidden;
+      };
+      document.addEventListener('click', () => { menu.hidden = true; });
+      wrap.appendChild(btn);
+      wrap.appendChild(menu);
+      insertBeforeAnchor(wrap);
+    }
   } catch (e) {}
 }
 

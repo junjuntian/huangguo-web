@@ -76,6 +76,27 @@
         { "id": "topic-a", "name": "专题A", "query": "关键字A" }
       ],
       "cacheTtlSec": 180
+    },
+    {
+      "id": "demo-hkdoll",
+      "name": "玩偶聚合",
+      "description": "hkdoll 独立适配器示例：厂牌分类、搜索、双层 XOR 播放直连，内部探针放行公网 HTTPS 测活",
+      "enabled": false,
+      "adapter": "hkdoll",
+      "site": "https://hongkongdollvideo.com",
+      "referer": "https://hongkongdollvideo.com/",
+      "allowedMediaHosts": ["hongkongdollvideo.com"],
+      "allowPublicProbe": true,
+      "proxyCover": true,
+      "proxyMedia": false,
+      "cacheTtlSec": 300
+    },
+    {
+      "id": "demo-curated",
+      "name": "真人精选",
+      "description": "基于 curatedStore 的独立真人精选频道（只读已去重测活 >=720P 精品，零实时算力占用）",
+      "enabled": false,
+      "adapter": "curated"
     }
   ]
 }

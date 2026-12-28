@@ -143,3 +143,18 @@ git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
 - 运行 node scripts/test-quality.mjs 和 scripts 下其他 test-*.mjs。回滚时一并恢复频道文件、移除本次新增的 systemd 覆盖文件并 daemon-reload，恢复对应代码后重启服务。
 
 - 野果使用独立安装的 poisonhs/HGhub-Plugin plugins/yeguo.source.js（Git blob 91da12a064511e93ecc1c8b9a6f75b329703b9c2），保留 LF，安装到 /opt/huangguo-plugins/yeguo-1.0.0.mjs，root 所有、0644。适配器校验 SHA-256，只展示插件允许播放的分集。不要自动下载执行未审核的新版本。生产配置移除 jinying、huya、zy155 及其聚合引用。
+
+### 玩偶聚合（`hkdoll`）、真人精选（`curated`）与键盘快筛工作台（`/curate.html`）
+
+- **`hkdoll` 适配器**（`server/channels/adapters/hkdoll.mjs`）：支持 38 个厂牌分类、搜索、分页、详情标签、双层 XOR 播放地址解密及男同过滤。封面走 `hg` 代理补齐 `Referer`，播放流默认走浏览器直连（`preferProxy: false`）；`allowPublicProbe: true` 仅对服务端内部只读 PyAV 探测（`raw=true`）放行任意公网 HTTPS 域名，对外 `/proxy` 端点仍严格遵循 `allowedMediaHosts` 白名单与 SSRF 防护。
+- **导航分组折叠（`navGroup: "more"`）**：在 `/etc/huangguo-channels.json` 中标记 `"navGroup": "more"` 的频道会自动折叠进一级导航「更多来源 ▾」下拉菜单，黄果首页/排行榜/专题稳居最前，重复底层源（`md91`、`dnz`、`jkun`、`taohua`）保留完整访问能力而不占一级导航宽度。
+- **真人精选仓库与频道**（`server/channels/curatedStore.mjs`、`server/channels/adapters/curated.mjs`）：
+  - 仅扫描真人底层源（`hkdoll`、`tangxin`、`md91`、`dnz`、`jkun`、`taohua`），自动过滤 AI 短剧/动漫/3D/男同内容；
+  - 使用 `server/channels/frame_preview.py`（PyAV MJPEG）一次性测活、校验正片真实短边 `>= 720P` 并抽取正片 `35%` 与 `65%` 两帧缩略图至 `HG_CURATED_FRAMES_DIR`（默认 `/var/lib/huangguo-web/curated-frames`），数据持久化至 `HG_CURATED_FILE`（默认 `/var/lib/huangguo-web/curated.json`）；
+  - 按标准番号 + 归一化标题 + PyAV 画面指纹去重并合并多线路，点播优先选择存活且分辨率最高/速度最快的线路；
+  - 严格按 `置顶 > S级(颜值露脸清晰) > A级(身材好清晰) > B级 > 待审` 排序。
+- **管理员键盘快筛工作台**（`/curate.html`，仅 `role === 'admin'` 可访问，普通账号 `403`）：
+  - 三图并排展示 `[封面 | 正片 35% | 正片 65%]`，支持单手快捷键：`1/S`（颜值露脸）、`2/A`（身材佳）、`3/B`（高清）、`4/D/Backspace`（淘汰拉黑）、`P`（置顶）、`W`（演员加权）、`X`（演员拉黑）、`Z`（撤销）、`J/K`（切换焦点）；
+  - 内置低并发（`concurrency=2`）后台扫描控制台，每 10 条原子断点续存，不阻塞正常观影。
+- **可选本机视觉打分脚本**（`scripts/curate-vision.mjs`）：预留给 Windows 本机（如 RX 7900 XTX）运行 Ollama / LM Studio OpenAI 兼容视觉模型后批量 `POST /api/admin/curated/import` 导入 `visionScore`（默认不覆盖人工标定项）。
+- **新增回归测试**：`node scripts/test-hkdoll.mjs`、`node scripts/test-curated.mjs`。

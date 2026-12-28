@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex,nofollow">
 <title>自定义频道 · 私人影院</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261216e">
-<link rel="stylesheet" href="style.css?v=20261216d">
+<link rel="stylesheet" href="style.css?v=20261228a">
 </head>
 <body>
 <header class="nf-header">
@@ -38,6 +38,7 @@
       </div>
       <div class="nf-sec-actions">
         <div class="chips" id="channel-tabs"></div>
+        <a class="btn-ghost" id="btn-curate" href="curate.html" hidden>⚡ 快筛工作台</a>
         <button class="btn-ghost" type="button" id="btn-health">健康检查</button>
       </div>
     </div>
@@ -53,7 +54,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=catalog3"></script>
+<script src="app.js?v=20261228a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = {
@@ -68,19 +69,70 @@ const STATE = {
 
 function customCardHtml(item) {
   const compositeId = `custom:${STATE.ch}:${item.id}`;
-  const subParts = item.quality ? [item.quality.pixels+'P'] : [];
+  const pixels = item.pixels || (item.quality && item.quality.pixels) || 0;
+  const subParts = pixels ? [`${pixels}P`] : [];
   if (item.author) subParts.push(item.author);
   if (item.duration) subParts.push(item.duration);
   if (!subParts.length && Array.isArray(item.tags) && item.tags.length) subParts.push(item.tags.slice(0, 2).join(' · '));
   const fav = HGStore.isFav(compositeId);
-  const lineBadge = item.lineCount > 1 ? `<span class="badge-score">${item.lineCount} 线路</span>` : '';
+  const lineBadge = item.lineCount > 1 ? `<span class="badge-score">${item.lineCount} 线路</span>` : (STATE.ch === 'curated' && pixels ? `<span class="badge-score">${pixels}P</span>` : '');
+  let tierBadge = '';
+  if (STATE.ch === 'curated') {
+    if (item.pinned) tierBadge = '<span class="badge-tier badge-tier-pin">★ 置顶</span>';
+    else if (item.tier === 'S') tierBadge = '<span class="badge-tier badge-tier-s">S级</span>';
+    else if (item.tier === 'A') tierBadge = '<span class="badge-tier badge-tier-a">A级</span>';
+  }
+  const adminBar = (STATE.ch === 'curated' && window.__HG_IS_ADMIN)
+    ? `<div class="card-admin-bar" data-cid="${esc(item.id)}">`
+      + `<button type="button" class="btn-tier-s" data-tier="S" title="标记 S级颜值露脸">S</button>`
+      + `<button type="button" class="btn-tier-a" data-tier="A" title="标记 A级身材佳">A</button>`
+      + `<button type="button" data-tier="rejected" title="移出精选">✕</button>`
+      + `</div>`
+    : '';
   const pic = item.cover
     ? `<img src="${esc(item.cover)}" loading="lazy" alt="${esc(item.title)}">`
     : '<div class="cover-empty">CH</div>';
   return `<article class="card" data-id="${esc(compositeId)}" data-name="${esc(item.title)}" data-pic="${esc(item.cover || '')}" data-remarks="${esc(subParts.join(' · '))}" data-score="">`
-    + `<div class="cover">${pic}${lineBadge}<button class="card-fav${fav ? ' active' : ''}" type="button" title="${fav ? '取消收藏' : '加入收藏'}">${fav ? '♥' : '♡'}</button></div>`
+    + `<div class="cover">${pic}${tierBadge}${lineBadge}${adminBar}<button class="card-fav${fav ? ' active' : ''}" type="button" title="${fav ? '取消收藏' : '加入收藏'}">${fav ? '♥' : '♡'}</button></div>`
     + `<div class="card-body"><h3>${esc(item.title)}</h3><p>${esc(subParts.join(' · ') || '视频')}</p></div></article>`;
 }
+
+function bindCuratedAdminBtns(root) {
+  root.querySelectorAll('.card-admin-bar').forEach((bar) => {
+    if (bar.dataset.bound) return;
+    bar.dataset.bound = '1';
+    const cid = bar.dataset.cid;
+    bar.querySelectorAll('button[data-tier]').forEach((btn) => {
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const tier = btn.dataset.tier;
+        try {
+          const r = await fetch(`/api/admin/curated/items/${encodeURIComponent(cid)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tier })
+          });
+          if (!r.ok) return;
+          if (tier === 'rejected') {
+            bar.closest('.card')?.remove();
+          } else {
+            btn.textContent = '✓';
+            setTimeout(() => { btn.textContent = tier; }, 900);
+          }
+        } catch (e) {}
+      };
+    });
+  });
+}
+
+function syncCurateButton() {
+  const btn = $('#btn-curate');
+  if (btn) btn.hidden = !(STATE.ch === 'curated' && window.__HG_IS_ADMIN);
+}
+document.addEventListener('hg:admin-ready', () => {
+  syncCurateButton();
+  if (STATE.ch === 'curated') resetList();
+});
 
 async function loadCategories() {
   const channel = STATE.ch;
@@ -155,6 +207,7 @@ async function loadPage(reset) {
     if (items.length) {
       grid.insertAdjacentHTML('beforeend', items.map(customCardHtml).join(''));
       bindCards(grid);
+      if (typeof bindCuratedAdminBtns === 'function') bindCuratedAdminBtns(grid);
     }
     progress();
     emptyPages = grid.childElementCount === before ? emptyPages + 1 : 0;
@@ -213,6 +266,7 @@ async function selectChannel(chId) {
   history.replaceState(null, '', u);
 
   loadCategories();
+  syncCurateButton();
   resetList();
 }
 

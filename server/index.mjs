@@ -14,21 +14,26 @@ import { Readable } from 'node:stream';
 import crypto, { webcrypto } from 'node:crypto';
 import worker, { primaryMedia } from '../worker/index.js';
 import { createQuality } from './channels/quality.mjs';
+import { createCuratedStore } from './channels/curatedStore.mjs';
 import { createChannelManager } from './channels/manager.mjs';
 import { createTrafficStore } from './auth/traffic.mjs';
 import { createUserStore } from './auth/userStore.mjs';
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
-const channelManager = createChannelManager(process.env);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+const AUTH_USERS_FILE = (process.env.AUTH_USERS_FILE || '/var/lib/huangguo-web/users.json').trim();
+const CURATED_FILE = (process.env.HG_CURATED_FILE || path.join(path.dirname(AUTH_USERS_FILE), 'curated.json')).trim();
+const CURATED_FRAMES_DIR = (process.env.HG_CURATED_FRAMES_DIR || path.join(path.dirname(CURATED_FILE), 'curated-frames')).trim();
+const curatedStore = createCuratedStore({ filePath: CURATED_FILE, framesDir: CURATED_FRAMES_DIR });
+const channelManager = createChannelManager(process.env, { curatedStore });
 const mainChannel = {
   id:'main',name:'黄果',adapter:{play:(id,ep)=>primaryMedia(id,ep,process.env)},
   userAgent:'Mozilla/5.0',referer:(process.env.SITE_URL || 'https://huangguoai.io')+'/',
   allowedMediaHosts:(process.env.HG_PRIMARY_HOSTS||'bustvg.cn,bnghgs.cn').split(',')
 };
 const hd = process.env.HG_QUALITY_CACHE && createQuality(channelManager,mainChannel,process.env.HG_QUALITY_CACHE);
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 8787);
@@ -41,7 +46,6 @@ const AUTH_SECRET = (process.env.AUTH_SECRET || '').trim()
 const SESSION_COOKIE = 'sid_auth';
 // 浏览器 Cookie Max-Age 上限为 400 天（34560000 秒）；配合每次访问自动滑动续期，实现事实上的永久登录
 const SESSION_TTL_SEC = Number(process.env.AUTH_TTL_SEC || 400 * 24 * 3600);
-const AUTH_USERS_FILE = (process.env.AUTH_USERS_FILE || '/var/lib/huangguo-web/users.json').trim();
 const traffic = createTrafficStore(process.env.AUTH_TRAFFIC_FILE || path.join(path.dirname(AUTH_USERS_FILE), 'traffic.json'));
 setInterval(traffic.flush, 5000).unref();
 process.on('exit', traffic.flush);
@@ -70,6 +74,8 @@ const ALLOWED_STATIC = new Map([
   ['/api.html', { file: 'api.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/admin.html', { file: 'admin.html', type: 'text/html; charset=utf-8', cache: 'no-store', adminOnly: true }],
   ['/admin', { file: 'admin.html', type: 'text/html; charset=utf-8', cache: 'no-store', adminOnly: true }],
+  ['/curate.html', { file: 'curate.html', type: 'text/html; charset=utf-8', cache: 'no-store', adminOnly: true }],
+  ['/curate', { file: 'curate.html', type: 'text/html; charset=utf-8', cache: 'no-store', adminOnly: true }],
   ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/play.css', { file: 'play.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/app.js', { file: 'app.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=300' }],
@@ -340,6 +346,83 @@ async function handleAdminApi(req, res, reqUrl, session) {
       const deleted = userStore.deleteUser(target);
       if (old) traffic.remove(old);
       writeJson(res, 200, deleted, extra);
+      return;
+    }
+
+    // 真人精选管理与快筛接口（仅 admin）
+    if (sub === '/curated/list' && req.method === 'GET') {
+      const filter = reqUrl.searchParams.get('filter') || 'pending';
+      const source = reqUrl.searchParams.get('source') || '';
+      const minPixels = Number(reqUrl.searchParams.get('minPixels') || 0) || 0;
+      const q = reqUrl.searchParams.get('q') || '';
+      const page = Number(reqUrl.searchParams.get('page') || 1) || 1;
+      const size = Number(reqUrl.searchParams.get('size') || 30) || 30;
+      writeJson(res, 200, curatedStore.listAdmin({ filter, source, minPixels, q, page, size }), extra);
+      return;
+    }
+
+    const curItemMatch = sub.match(/^\/curated\/items\/([^/]+)$/);
+    if (curItemMatch && req.method === 'PATCH') {
+      const id = decodeURIComponent(curItemMatch[1]);
+      const raw = await readBody(req, 16384);
+      let body = {};
+      try { body = JSON.parse(raw ? raw.toString('utf8') : '{}'); } catch {}
+      writeJson(res, 200, curatedStore.reviewItem(id, body), extra);
+      return;
+    }
+
+    if (sub === '/curated/actors' && req.method === 'POST') {
+      const raw = await readBody(req, 16384);
+      let body = {};
+      try { body = JSON.parse(raw ? raw.toString('utf8') : '{}'); } catch {}
+      writeJson(res, 200, curatedStore.updateActorRule(body), extra);
+      return;
+    }
+
+    if (sub === '/curated/scan/start' && req.method === 'POST') {
+      const raw = await readBody(req, 16384);
+      let body = {};
+      try { body = JSON.parse(raw ? raw.toString('utf8') : '{}'); } catch {}
+      writeJson(res, 200, curatedStore.startScan(channelManager, body), extra);
+      return;
+    }
+
+    if (sub === '/curated/scan/stop' && req.method === 'POST') {
+      writeJson(res, 200, { status: curatedStore.stopScan() }, extra);
+      return;
+    }
+
+    if (sub === '/curated/scan/status' && req.method === 'GET') {
+      writeJson(res, 200, curatedStore.getScanStatus(), extra);
+      return;
+    }
+
+    if (sub === '/curated/import' && req.method === 'POST') {
+      const raw = await readBody(req, 8 * 1024 * 1024);
+      let body = {};
+      try { body = JSON.parse(raw ? raw.toString('utf8') : '{}'); } catch {}
+      const records = Array.isArray(body) ? body : (Array.isArray(body.records) ? body.records : []);
+      writeJson(res, 200, curatedStore.importVisionScores(records, { overwriteManual: !!body.overwriteManual }), extra);
+      return;
+    }
+
+    const curFrameMatch = sub.match(/^\/curated\/frame\/([^/]+)$/);
+    if (curFrameMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const fname = decodeURIComponent(curFrameMatch[1]);
+      const fullPath = curatedStore.getFramePath(fname);
+      if (!fullPath) {
+        writeJson(res, 404, { error: '帧图片不存在' }, extra);
+        return;
+      }
+      const buf = await fs.promises.readFile(fullPath);
+      res.writeHead(200, {
+        ...BASE_SECURITY_HEADERS,
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'private, max-age=86400',
+        'Content-Length': buf.length,
+        ...extra
+      });
+      res.end(req.method === 'HEAD' ? undefined : buf);
       return;
     }
 

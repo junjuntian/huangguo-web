@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>真人精选快筛工作台 · 私人影院</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261216e">
+<link rel="stylesheet" href="style.css?v=20261228a">
+<style>
+.cur-top{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px;display:flex;flex-direction:column;gap:12px}
+.cur-stats{display:flex;flex-wrap:wrap;gap:10px;font-size:12.5px}
+.cur-stat{padding:5px 11px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--line)}
+.cur-stat strong{color:#fff;margin-left:4px}
+.cur-scan-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.cur-scan-row input{width:96px;height:34px;padding:0 10px;border-radius:6px;border:1px solid #333;background:#141414;color:#fff;font-size:13px}
+.cur-btn{height:34px;padding:0 14px;border-radius:6px;border:1px solid var(--line);background:#282828;color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.cur-btn:hover:not(:disabled){background:#383838;border-color:rgba(255,255,255,.35)}
+.cur-btn:disabled{opacity:.4;cursor:not-allowed}
+.cur-btn.primary{background:var(--accent);border-color:var(--accent)}
+.cur-btn.s{background:rgba(245,158,11,.18);border-color:rgba(245,158,11,.55);color:#fcd34d}
+.cur-btn.a{background:rgba(168,85,247,.18);border-color:rgba(168,85,247,.55);color:#e9d5ff}
+.cur-btn.b{background:rgba(59,130,246,.16);border-color:rgba(59,130,246,.5);color:#bfdbfe}
+.cur-btn.del{background:rgba(229,9,20,.16);border-color:rgba(229,9,20,.5);color:#fca5a5}
+.cur-prog{width:100%;height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}
+.cur-prog span{display:block;height:100%;background:linear-gradient(90deg,#f59e0b,#e50914);transition:width .3s}
+.cur-scan-msg{font-size:12px;color:var(--muted)}
+
+.cur-filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:14px}
+.cur-filters select,.cur-filters input{height:34px;padding:0 10px;border-radius:6px;border:1px solid var(--line);background:#1b1b1b;color:#fff;font-size:12.5px}
+.cur-hotkeys{font-size:12px;color:#b8b8b8;padding:8px 12px;border-radius:8px;background:rgba(255,255,255,.04);border:1px dashed var(--line);margin-bottom:16px;line-height:1.8}
+.cur-hotkeys kbd{display:inline-block;padding:1px 6px;border-radius:4px;background:#2a2a2a;border:1px solid #444;color:#fff;font-family:monospace;font-size:11.5px;margin:0 2px}
+
+.cur-list{display:flex;flex-direction:column;gap:16px}
+.cur-card{
+  background:var(--surface);border:2px solid var(--line);border-radius:10px;
+  padding:14px;display:flex;flex-direction:column;gap:12px;transition:border-color .15s,box-shadow .15s;
+}
+.cur-card.focused{border-color:var(--accent);box-shadow:0 0 0 3px rgba(229,9,20,.18)}
+.cur-imgs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cur-img-box{position:relative;aspect-ratio:16/10;background:#0f0f0f;border-radius:8px;overflow:hidden;border:1px solid var(--line);cursor:zoom-in}
+.cur-img-box img{width:100%;height:100%;object-fit:cover;display:block}
+.cur-img-label{position:absolute;left:6px;top:6px;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,.72);font-size:11px;color:#fff;font-weight:600}
+.cur-info{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:flex-start}
+.cur-title{font-size:15px;font-weight:700;line-height:1.4;margin-bottom:6px}
+.cur-meta{display:flex;flex-wrap:wrap;gap:6px;font-size:12px;color:#ccc}
+.cur-tag{padding:2px 8px;border-radius:4px;background:rgba(255,255,255,.08)}
+.cur-tag.hd{background:rgba(245,158,11,.2);color:#fcd34d;font-weight:700}
+.cur-tag.tier-s{background:#f59e0b;color:#111;font-weight:800}
+.cur-tag.tier-a{background:#a855f7;color:#fff;font-weight:800}
+.cur-tag.tier-b{background:#3b82f6;color:#fff;font-weight:700}
+.cur-ops{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+
+.cur-modal{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.92);display:grid;place-items:center;padding:20px;cursor:zoom-out}
+.cur-modal[hidden]{display:none}
+.cur-modal img{max-width:96vw;max-height:92vh;border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,.85)}
+@media(max-width:760px){.cur-imgs{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="nf-header">
+  <div class="nf-left">
+    <a class="nf-brand" href="index.html"><span class="nf-logo">H</span><span>私人影院</span></a>
+    <nav class="nf-nav">
+      <a href="index.html">首页</a>
+      <a href="ranks.html">排行榜</a>
+      <a href="topics.html">专题</a>
+      <a href="index.html?view=fav">我的收藏</a>
+      <a href="index.html?view=his">观看历史</a>
+    </nav>
+  </div>
+  <div class="nf-right">
+    <button class="btn-logout" type="button" data-logout>退出</button>
+  </div>
+</header>
+
+<main class="nf-main">
+  <section class="nf-section">
+    <div class="nf-sec-head">
+      <div class="nf-sec-title">
+        <h2>真人精选快筛工作台</h2>
+        <span class="nf-sec-sub">仅管理员可见 · 三图防封面党 · 单手键盘盲操</span>
+      </div>
+      <div class="nf-sec-actions">
+        <a class="btn-ghost" href="channels.html?ch=curated">查看精选频道 ↗</a>
+        <button class="cur-btn" type="button" id="btn-undo" disabled>↩ 撤销 (Z)</button>
+      </div>
+    </div>
+
+    <div class="cur-top">
+      <div class="cur-stats" id="stats-bar">加载统计中…</div>
+      <div class="cur-scan-row">
+        <label style="font-size:12.5px;color:var(--muted)">目标扫描数</label>
+        <input id="scan-target" type="number" min="10" max="3000" value="1500">
+        <button class="cur-btn primary" type="button" id="btn-scan-start">开始 / 继续扫描</button>
+        <button class="cur-btn del" type="button" id="btn-scan-stop" disabled>停止扫描</button>
+        <span class="cur-scan-msg" id="scan-msg">扫描空闲</span>
+      </div>
+      <div class="cur-prog"><span id="scan-prog-bar" style="width:0%"></span></div>
+    </div>
+
+    <div class="cur-filters">
+      <div class="chips" id="filter-tabs"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="filter-res">
+          <option value="0">全部分辨率 (≥720P)</option>
+          <option value="1080">仅看 1080P 超清</option>
+        </select>
+        <input id="filter-q" type="search" placeholder="搜标题/演员/厂牌…">
+        <button class="cur-btn" type="button" id="btn-refresh">刷新</button>
+      </div>
+    </div>
+
+    <div class="cur-hotkeys">
+      快捷键：<kbd>1</kbd>/<kbd>S</kbd> 颜值露脸(S) · <kbd>2</kbd>/<kbd>A</kbd> 身材佳(A) · <kbd>3</kbd>/<kbd>B</kbd> 高清保留(B) · <kbd>4</kbd>/<kbd>D</kbd>/<kbd>Backspace</kbd> 淘汰拉黑 · <kbd>P</kbd> 置顶切换 · <kbd>W</kbd> 演员加权 · <kbd>X</kbd> 拉黑演员 · <kbd>Z</kbd> 撤销 · <kbd>J</kbd>/<kbd>K</kbd> 切换
+    </div>
+
+    <div id="cur-status" class="status">正在加载待审核片源…</div>
+    <div id="cur-list" class="cur-list"></div>
+    <div class="load-more" id="cur-pager"></div>
+  </section>
+</main>
+
+<div class="cur-modal" id="img-modal" hidden><img id="img-modal-pic" alt="预览"></div>
+
+<footer>私人访问 · 仅限授权使用</footer>
+
+<script src="config.js?v=20261227a"></script>
+<script src="app.js?v=20261228a"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const S = { filter: 'pending', minPixels: 0, q: '', page: 1, pages: 1, items: [], focus: 0, undo: [], timer: null };
+const FILTERS = [
+  { v: 'pending', n: '待审核' },
+  { v: 'S', n: 'S级 · 颜值露脸' },
+  { v: 'A', n: 'A级 · 身材佳' },
+  { v: 'B', n: 'B级 · 高清' },
+  { v: 'rejected', n: '已淘汰' },
+  { v: 'all', n: '全部' }
+];
+
+function renderStats(stats) {
+  if (!stats) return;
+  $('#stats-bar').innerHTML = [
+    ['总入库', stats.total],
+    ['待审', stats.pending],
+    ['S级', stats.S],
+    ['A级', stats.A],
+    ['B级', stats.B],
+    ['淘汰', stats.rejected],
+    ['1080P', stats.uhdCount],
+    ['720P', stats.hdCount]
+  ].map(([k, v]) => `<span class="cur-stat">${k}<strong>${v}</strong></span>`).join('');
+}
+
+function renderScanStatus(st) {
+  if (!st) return;
+  const pct = st.collected > 0 ? Math.min(100, Math.round(st.processed * 100 / st.collected)) : 0;
+  $('#scan-prog-bar').style.width = (st.running ? Math.max(2, pct) : pct) + '%';
+  $('#btn-scan-start').disabled = !!st.running;
+  $('#btn-scan-stop').disabled = !st.running;
+  if (st.running) {
+    $('#scan-msg').textContent = `运行中(${st.phase})：${st.processed}/${st.collected || st.targetCount} · 入库 ${st.kept} · 合并重复 ${st.mergedDup} · 低清踢除 ${st.droppedLowRes} · 死链 ${st.droppedDead} · ${st.currentTitle || ''}`;
+  } else if (st.phase === 'done' || st.phase === 'stopped') {
+    $('#scan-msg').textContent = `${st.currentTitle}：处理 ${st.processed} · 新入库 ${st.kept} · 合并 ${st.mergedDup} · 低清 ${st.droppedLowRes} · 死链 ${st.droppedDead}`;
+  } else if (st.phase === 'error') {
+    $('#scan-msg').textContent = `扫描异常：${st.error}`;
+  } else {
+    $('#scan-msg').textContent = '扫描空闲（点击右侧按钮开始后台低并发测活与抽帧）';
+  }
+  if (st.stats) renderStats(st.stats);
+}
+
+async function pollScan() {
+  try {
+    const r = await fetch('/api/admin/curated/scan/status');
+    if (!r.ok) return;
+    const st = await r.json();
+    renderScanStatus(st);
+    if (!st.running && S.timer) {
+      clearInterval(S.timer);
+      S.timer = null;
+      loadList();
+    }
+  } catch (e) {}
+}
+
+function startPolling() {
+  if (S.timer) return;
+  S.timer = setInterval(pollScan, 3000);
+}
+
+function frameUrl(fname) {
+  return fname ? `/api/admin/curated/frame/${encodeURIComponent(fname)}` : '';
+}
+
+function coverProxyUrl(it) {
+  if (!it.cover) return '';
+  if (it.coverChannelId) {
+    return `/api/custom/${encodeURIComponent(it.coverChannelId)}/proxy?url=${encodeURIComponent(it.cover)}`;
+  }
+  return it.cover;
+}
+
+function renderList() {
+  const listEl = $('#cur-list');
+  if (!S.items.length) {
+    listEl.innerHTML = '<div class="empty">当前筛选条件下暂无片源。</div>';
+    return;
+  }
+  if (S.focus >= S.items.length) S.focus = S.items.length - 1;
+  if (S.focus < 0) S.focus = 0;
+
+  listEl.innerHTML = S.items.map((it, idx) => {
+    const f1 = it.frames && it.frames[0] ? frameUrl(it.frames[0]) : '';
+    const f2 = it.frames && it.frames[1] ? frameUrl(it.frames[1]) : '';
+    const cov = coverProxyUrl(it);
+    const tierTag = it.tier === 'S' ? '<span class="cur-tag tier-s">S级</span>'
+      : it.tier === 'A' ? '<span class="cur-tag tier-a">A级</span>'
+      : it.tier === 'B' ? '<span class="cur-tag tier-b">B级</span>' : '';
+    const pinTag = it.pinned ? '<span class="cur-tag hd">★ 置顶</span>' : '';
+    const srcText = (it.lines || []).map((l) => `${l.channelName || l.channelId}${l.pixels ? `(${l.pixels}P)` : ''}`).join(' / ');
+    return `<article class="cur-card${idx === S.focus ? ' focused' : ''}" data-idx="${idx}" data-id="${esc(it.id)}">`
+      + `<div class="cur-imgs">`
+        + `<div class="cur-img-box" data-zoom="${esc(cov)}"><span class="cur-img-label">封面</span>${cov ? `<img src="${esc(cov)}" loading="lazy" alt="封面">` : '<div class="cover-empty">无图</div>'}</div>`
+        + `<div class="cur-img-box" data-zoom="${esc(f1)}"><span class="cur-img-label">正片 35%</span>${f1 ? `<img src="${esc(f1)}" loading="lazy" alt="正片帧1">` : '<div class="cover-empty">无帧</div>'}</div>`
+        + `<div class="cur-img-box" data-zoom="${esc(f2)}"><span class="cur-img-label">正片 65%</span>${f2 ? `<img src="${esc(f2)}" loading="lazy" alt="正片帧2">` : '<div class="cover-empty">无帧</div>'}</div>`
+      + `</div>`
+      + `<div class="cur-info">`
+        + `<div style="min-width:0;flex:1">`
+          + `<div class="cur-title">${esc(it.title)}</div>`
+          + `<div class="cur-meta">${pinTag}${tierTag}`
+            + `<span class="cur-tag hd">${it.pixels || 0}P</span>`
+            + `<span class="cur-tag">规则分 ${it.ruleScore || 0}</span>`
+            + (it.studio ? `<span class="cur-tag">${esc(it.studio)}</span>` : '')
+            + (it.actor ? `<span class="cur-tag">演员: ${esc(it.actor)}</span>` : '')
+            + (it.duration ? `<span class="cur-tag">${esc(it.duration)}</span>` : '')
+            + `<span class="cur-tag">线路: ${esc(srcText)}</span>`
+          + `</div>`
+        + `</div>`
+        + `<div class="cur-ops">`
+          + `<button class="cur-btn s" type="button" data-act="S">S 颜值露脸</button>`
+          + `<button class="cur-btn a" type="button" data-act="A">A 身材佳</button>`
+          + `<button class="cur-btn b" type="button" data-act="B">B 高清</button>`
+          + `<button class="cur-btn del" type="button" data-act="rejected">✕ 淘汰</button>`
+          + `<button class="cur-btn" type="button" data-act="pin">${it.pinned ? '取消置顶' : '★ 置顶'}</button>`
+          + `<a class="cur-btn" style="display:inline-flex;align-items:center" href="channel-play.html?ch=curated&id=${encodeURIComponent(it.id)}" target="_blank">播放测试 ↗</a>`
+        + `</div>`
+      + `</div>`
+    + `</article>`;
+  }).join('');
+
+  listEl.querySelectorAll('.cur-card').forEach((card) => {
+    const idx = Number(card.dataset.idx);
+    card.onclick = () => setFocus(idx, false);
+    card.querySelectorAll('button[data-act]').forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        setFocus(idx, false);
+        const act = btn.dataset.act;
+        if (act === 'pin') togglePin();
+        else applyTier(act);
+      };
+    });
+    card.querySelectorAll('.cur-img-box[data-zoom]').forEach((box) => {
+      box.onclick = (ev) => {
+        ev.stopPropagation();
+        if (!box.dataset.zoom) return;
+        $('#img-modal-pic').src = box.dataset.zoom;
+        $('#img-modal').hidden = false;
+      };
+    });
+  });
+}
+
+function setFocus(idx, scroll = true) {
+  if (!S.items.length) return;
+  S.focus = Math.max(0, Math.min(S.items.length - 1, idx));
+  document.querySelectorAll('.cur-card').forEach((el, i) => el.classList.toggle('focused', i === S.focus));
+  if (scroll) {
+    const target = document.querySelector(`.cur-card[data-idx="${S.focus}"]`);
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+async function applyTier(tier) {
+  const it = S.items[S.focus];
+  if (!it) return;
+  try {
+    const r = await fetch(`/api/admin/curated/items/${encodeURIComponent(it.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tier })
+    });
+    if (!r.ok) return;
+    const d = await r.json();
+    S.undo.push({ id: it.id, prev: d.prev, snapshot: { ...it } });
+    $('#btn-undo').disabled = false;
+    renderStats(d.stats);
+    if (S.filter !== 'all' && S.filter !== tier) {
+      S.items.splice(S.focus, 1);
+      renderList();
+      if (!S.items.length && S.page < S.pages) loadList();
+      else setFocus(S.focus, true);
+    } else {
+      it.tier = tier;
+      renderList();
+      setFocus(S.focus + 1, true);
+    }
+  } catch (e) {}
+}
+
+async function togglePin() {
+  const it = S.items[S.focus];
+  if (!it) return;
+  try {
+    const r = await fetch(`/api/admin/curated/items/${encodeURIComponent(it.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned: !it.pinned })
+    });
+    if (!r.ok) return;
+    const d = await r.json();
+    it.pinned = d.item.pinned;
+    renderList();
+  } catch (e) {}
+}
+
+async function actActor(action) {
+  const it = S.items[S.focus];
+  if (!it) return;
+  const actor = prompt(action === 'boost' ? '输入要加入高颜值白名单的演员名：' : '输入要拉黑屏蔽的演员名：', it.actor || '');
+  if (!actor || !actor.trim()) return;
+  try {
+    const r = await fetch('/api/admin/curated/actors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actor: actor.trim(), action })
+    });
+    if (r.ok) {
+      const d = await r.json();
+      renderStats(d.stats);
+      loadList();
+    }
+  } catch (e) {}
+}
+
+async function undoLast() {
+  const last = S.undo.pop();
+  $('#btn-undo').disabled = !S.undo.length;
+  if (!last) return;
+  try {
+    const r = await fetch(`/api/admin/curated/items/${encodeURIComponent(last.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(last.prev)
+    });
+    if (r.ok) loadList();
+  } catch (e) {}
+}
+
+async function loadList() {
+  const qs = new URLSearchParams({
+    filter: S.filter,
+    minPixels: String(S.minPixels),
+    q: S.q,
+    page: String(S.page),
+    size: '24'
+  });
+  setStatus($('#cur-status'), '正在加载…');
+  try {
+    const r = await fetch('/api/admin/curated/list?' + qs);
+    if (r.status === 401) { location.replace('/login'); return; }
+    if (r.status === 403) {
+      setStatus($('#cur-status'), '无权限访问：此页面仅限管理员使用。');
+      return;
+    }
+    const d = await r.json();
+    S.items = d.items || [];
+    S.pages = d.pagecount || 1;
+    S.focus = 0;
+    renderStats(d.stats);
+    renderScanStatus(d.scanStatus);
+    if (d.scanStatus && d.scanStatus.running) startPolling();
+    renderList();
+    setStatus($('#cur-status'), `共 ${d.total || 0} 条 · 第 ${d.page || 1}/${S.pages} 页`);
+    const pager = $('#cur-pager');
+    pager.innerHTML = '';
+    if (S.pages > 1) {
+      const prev = document.createElement('button');
+      prev.textContent = '← 上一页';
+      prev.disabled = S.page <= 1;
+      prev.onclick = () => { S.page = Math.max(1, S.page - 1); loadList(); };
+      const next = document.createElement('button');
+      next.textContent = '下一页 →';
+      next.disabled = S.page >= S.pages;
+      next.onclick = () => { S.page = Math.min(S.pages, S.page + 1); loadList(); };
+      pager.appendChild(prev);
+      pager.appendChild(document.createTextNode(`  ${S.page} / ${S.pages}  `));
+      pager.appendChild(next);
+    }
+  } catch (e) {
+    setStatus($('#cur-status'), '加载失败：' + String(e.message || e));
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (/INPUT|TEXTAREA|SELECT/.test((e.target && e.target.tagName) || '')) return;
+  if (!$('#img-modal').hidden && e.key === 'Escape') { $('#img-modal').hidden = true; return; }
+  const k = e.key.toLowerCase();
+  if (k === '1' || k === 's') { e.preventDefault(); applyTier('S'); }
+  else if (k === '2' || k === 'a') { e.preventDefault(); applyTier('A'); }
+  else if (k === '3' || k === 'b') { e.preventDefault(); applyTier('B'); }
+  else if (k === '4' || k === 'd' || e.key === 'Backspace') { e.preventDefault(); applyTier('rejected'); }
+  else if (k === 'p') { e.preventDefault(); togglePin(); }
+  else if (k === 'w') { e.preventDefault(); actActor('boost'); }
+  else if (k === 'x') { e.preventDefault(); actActor('block'); }
+  else if (k === 'z') { e.preventDefault(); undoLast(); }
+  else if (k === 'j' || e.key === 'ArrowDown') { e.preventDefault(); setFocus(S.focus + 1, true); }
+  else if (k === 'k' || e.key === 'ArrowUp') { e.preventDefault(); setFocus(S.focus - 1, true); }
+});
+
+$('#img-modal').onclick = () => { $('#img-modal').hidden = true; };
+$('#btn-undo').onclick = undoLast;
+$('#btn-refresh').onclick = () => { S.page = 1; loadList(); };
+$('#filter-res').onchange = (e) => { S.minPixels = Number(e.target.value) || 0; S.page = 1; loadList(); };
+$('#filter-q').onchange = (e) => { S.q = e.target.value.trim(); S.page = 1; loadList(); };
+$('#btn-scan-start').onclick = async () => {
+  const targetCount = Number($('#scan-target').value) || 1500;
+  const r = await fetch('/api/admin/curated/scan/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetCount, concurrency: 2 })
+  });
+  if (r.ok) {
+    const d = await r.json();
+    renderScanStatus(d.status);
+    startPolling();
+  }
+};
+$('#btn-scan-stop').onclick = async () => {
+  const r = await fetch('/api/admin/curated/scan/stop', { method: 'POST' });
+  if (r.ok) {
+    const d = await r.json();
+    renderScanStatus(d.status);
+  }
+};
+
+chips($('#filter-tabs'), FILTERS, S.filter, (v) => {
+  S.filter = v;
+  S.page = 1;
+  loadList();
+});
+loadList();
+</script>
+</body>
+</html>

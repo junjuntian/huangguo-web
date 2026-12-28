@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex,nofollow">
 <title>频道播放 · 私人影院</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261216e">
-<link rel="stylesheet" href="style.css?v=20261216d">
+<link rel="stylesheet" href="style.css?v=20261228a">
 <link rel="stylesheet" href="play.css?v=20261216d">
 </head>
 <body class="play-body">
@@ -17,6 +17,11 @@
     <span class="badge-playing" id="ch-badge">自定义频道</span>
   </div>
   <div class="play-top-right">
+    <span id="curate-play-ops" hidden style="display:inline-flex;gap:6px;margin-right:6px">
+      <button class="btn-ghost" type="button" data-ctier="S" data-cpin="1" title="升为 S 级并置顶">★ 升S置顶</button>
+      <button class="btn-ghost" type="button" data-ctier="A" title="标记 A 级身材佳">A 身材佳</button>
+      <button class="btn-ghost" type="button" data-ctier="rejected" title="移出精选">✕ 移出</button>
+    </span>
     <button class="btn-fav-top" id="btn-fav" type="button">♡ 收藏</button>
     <button class="btn-logout" type="button" data-logout>退出</button>
   </div>
@@ -109,7 +114,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=catalog3"></script>
+<script src="app.js?v=20261228a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 let hlsPlayer = null;
@@ -505,6 +510,31 @@ async function init() {
     }
 
     syncFavButton();
+    function syncCuratePlayOps() {
+      const box = $('#curate-play-ops');
+      if (!box) return;
+      box.hidden = !(DATA.ch === 'curated' && window.__HG_IS_ADMIN);
+      if (box.dataset.bound || box.hidden) return;
+      box.dataset.bound = '1';
+      box.querySelectorAll('button[data-ctier]').forEach((b) => {
+        b.onclick = async () => {
+          const payload = { tier: b.dataset.ctier };
+          if (b.dataset.cpin === '1') payload.pinned = true;
+          try {
+            const rr = await fetch(`/api/admin/curated/items/${encodeURIComponent(DATA.id)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            if (rr.ok) {
+              showToast(payload.tier === 'rejected' ? '已移出精选' : (payload.pinned ? '已升为 S 级并置顶' : '已标记为 A 级'));
+            }
+          } catch (e) {}
+        };
+      });
+    }
+    syncCuratePlayOps();
+    document.addEventListener('hg:admin-ready', syncCuratePlayOps);
     $('#btn-fav').onclick = () => {
       const nowFav = HGStore.toggleFav({
         vod_id: DATA.compositeId,

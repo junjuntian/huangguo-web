@@ -1,0 +1,203 @@
+#!/usr/bin/env node
+// 真人精选仓库（curatedStore）、curated 适配器、navGroup 与 allowPublicProbe 自动化测试
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import {
+  createCuratedStore,
+  extractVideoIdentity,
+  isNonRealOrBlocked,
+  computeRuleScore,
+  effectiveScore
+} from '../server/channels/curatedStore.mjs';
+import { createChannelManager } from '../server/channels/manager.mjs';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-curated-test-'));
+const curatedFile = path.join(tmpDir, 'curated.json');
+const framesDir = path.join(tmpDir, 'frames');
+
+try {
+  // 1. 番号识别与非真人/男同过滤
+  assert.equal(extractVideoIdentity('MDX-0123 性感在线女荷官').code, 'MDX0123');
+  assert.equal(extractVideoIdentity('HSODA_062 温泉旅馆').code, 'HSODA062');
+  assert.equal(isNonRealOrBlocked('AI短剧《神瞳觉醒》'), true);
+  assert.equal(isNonRealOrBlocked('男同体育生'), true);
+  assert.equal(isNonRealOrBlocked('极品高颜值露脸模特 1080P'), false);
+
+  // 2. 规则评分权重：颜值露脸清晰 > 身材好清晰 > 戴口罩/偷拍
+  const faceScore = computeRuleScore({ title: '麻豆 高颜值露脸女神 中字', pixels: 1080 });
+  const bodyScore = computeRuleScore({ title: '极品身材大长腿黑丝', pixels: 720 });
+  const maskScore = computeRuleScore({ title: '全程口罩不露脸偷拍', pixels: 720 });
+  assert.ok(faceScore > bodyScore, `颜值露脸(${faceScore})应高于纯身材(${bodyScore})`);
+  assert.ok(bodyScore > maskScore, `身材(${bodyScore})应高于口罩偷拍(${maskScore})`);
+
+  // 3. 创建仓库测试去重、多线路合并、排序、演员规则、视觉导入
+  const store = createCuratedStore({ filePath: curatedFile, framesDir });
+  const r1 = store.upsertProbedItem({
+    channelId: 'hkdoll',
+    channelName: '玩偶聚合',
+    itemId: 'v1',
+    title: 'MDX-0123 高颜值露脸女神',
+    actor: '仙儿嫒',
+    pixels: 720,
+    speed: 3000,
+    durationSec: 1200,
+    hashes: ['11'.repeat(32), 'aa'.repeat(32)]
+  });
+  assert.equal(r1.merged, false);
+
+  const r2 = store.upsertProbedItem({
+    channelId: 'tangxin',
+    channelName: '糖心Vlog',
+    itemId: 't1',
+    title: 'MDX0123 性感女神完整版',
+    pixels: 1080,
+    speed: 6000,
+    durationSec: 1200,
+    hashes: ['22'.repeat(32), 'bb'.repeat(32)]
+  });
+  assert.equal(r2.merged, true, '相同番号应自动合并为同一条记录');
+  assert.equal(r2.item.lines.length, 2, '合并后应具备 2 条线路');
+  assert.equal(r2.item.pixels, 1080, '合并后应取最高分辨率');
+
+  const bodyItem = store.upsertProbedItem({
+    channelId: 'hkdoll',
+    channelName: '玩偶聚合',
+    itemId: 'v2',
+    title: '极品身材黑丝女神',
+    pixels: 1080,
+    speed: 4000,
+    durationSec: 900
+  }).item;
+
+  const pinItem = store.upsertProbedItem({
+    channelId: 'hkdoll',
+    channelName: '玩偶聚合',
+    itemId: 'v3',
+    title: '普通清晰视频',
+    pixels: 720,
+    speed: 2000,
+    durationSec: 600
+  }).item;
+
+  store.reviewItem(r1.item.id, { tier: 'S' });
+  store.reviewItem(bodyItem.id, { tier: 'A' });
+  store.reviewItem(pinItem.id, { tier: 'B', pinned: true });
+
+  const pub = store.listPublic({ category: 'all' });
+  assert.deepEqual(pub.items.map((x) => x.id), [pinItem.id, r1.item.id, bodyItem.id], '排序应满足 置顶 > S级 > A级');
+
+  // 演员拉黑自动剔除
+  store.updateActorRule({ actor: '仙儿嫒', action: 'block' });
+  assert.ok(!store.listPublic({ category: 'all' }).items.some((x) => x.id === r1.item.id), '拉黑演员后应从公开列表剔除');
+  store.updateActorRule({ actor: '仙儿嫒', action: 'clear' });
+  assert.ok(store.listPublic({ category: 'all' }).items.some((x) => x.id === r1.item.id));
+
+  // 视觉打分导入不覆盖已人工标定条目，但可更新待审条目
+  const pendingItem = store.upsertProbedItem({
+    channelId: 'hkdoll',
+    channelName: '玩偶聚合',
+    itemId: 'v4',
+    title: '待审新片',
+    pixels: 1080,
+    durationSec: 800
+  }).item;
+  const imp = store.importVisionScores([
+    { id: r1.item.id, faceVisible: false, faceScore: 2, bodyScore: 2, sharpnessScore: 5 },
+    { id: pendingItem.id, faceVisible: true, faceScore: 9, bodyScore: 8, sharpnessScore: 9, model: 'test' }
+  ]);
+  assert.equal(imp.updated, 1);
+  assert.equal(imp.skipped, 1);
+  assert.equal(store.findById(pendingItem.id).tier, 'S');
+  assert.ok(effectiveScore(store.findById(pendingItem.id)) > effectiveScore(bodyItem));
+
+  // 4. 管理器 navGroup 与 allowPublicProbe（raw=true 放行公网，raw=false 严格白名单）
+  const manager = createChannelManager({
+    CUSTOM_CHANNELS_JSON: JSON.stringify({
+      channels: [
+        { id: 'curated', name: '真人精选', adapter: 'curated' },
+        { id: 'hkdoll', name: '玩偶聚合', adapter: 'hkdoll', site: 'https://hongkongdollvideo.com', allowedMediaHosts: ['hongkongdollvideo.com'] },
+        { id: 'raw1', name: '底层源', adapter: 'static-json', indexUrl: 'https://example.org/i.json', navGroup: 'more' }
+      ]
+    })
+  }, { curatedStore: store });
+
+  const chList = manager.listChannels();
+  assert.equal(chList[0].navGroup, 'primary');
+  assert.equal(chList[2].navGroup, 'more');
+
+  const hkdollCh = manager.getChannel('hkdoll');
+  // 对外 proxy (raw=false) 必须拦截非白名单域名
+  const extBlocked = await manager.proxyMedia(hkdollCh, 'https://random-cdn.example.org/a.m3u8', 'https://hg.example.org', false);
+  assert.equal(extBlocked.status, 403);
+  // 内部探针 (raw=true) 仍必须拦截私网 SSRF
+  const ssrfBlocked = await manager.proxyMedia(hkdollCh, 'http://127.0.0.1:8787/secret', 'https://hg.example.org', true);
+  assert.equal(ssrfBlocked.status, 403);
+
+  // curated 适配器多线路候选与列表验证
+  const curAdapter = manager.getChannel('curated').adapter;
+  assert.equal(curAdapter.candidates(r1.item.id).length, 2);
+  assert.equal(curAdapter.candidates(r1.item.id)[0].channelId, 'tangxin', '1080P 线路应排在 720P 前面');
+
+  // 5. 权限隔离测试：普通朋友账号直访 /curate.html 与 /api/admin/curated/list 必须 403
+  const port = 18000 + Math.floor(Math.random() * 10000);
+  const usersFile = path.join(tmpDir, 'users.json');
+  const serverProc = spawn(process.execPath, ['server/index.mjs'], {
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      AUTH_USER: 'admin',
+      AUTH_PASS: 'AdminPass123!',
+      AUTH_USERS_FILE: usersFile,
+      HG_CURATED_FILE: curatedFile,
+      HG_CURATED_FRAMES_DIR: framesDir,
+      CUSTOM_CHANNELS_JSON: JSON.stringify({ channels: [{ id: 'curated', name: '真人精选', adapter: 'curated' }] })
+    },
+    stdio: 'pipe'
+  });
+
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('测试服务启动超时')), 5000);
+    serverProc.stdout.on('data', (chunk) => {
+      if (String(chunk).includes('listening')) { clearTimeout(t); resolve(); }
+    });
+    serverProc.on('exit', (code) => { clearTimeout(t); reject(new Error(`退出 ${code}`)); });
+  });
+
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const login = async (username, password) => {
+      const r = await fetch(`${base}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      });
+      assert.equal(r.status, 200);
+      return (r.headers.get('set-cookie') || '').split(';')[0];
+    };
+    const adminCookie = await login('admin', 'AdminPass123!');
+    const mkUser = await fetch(`${base}/api/admin/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ username: 'friend1', password: 'FriendPass123!' })
+    });
+    assert.equal(mkUser.status, 201);
+    const friendCookie = await login('friend1', 'FriendPass123!');
+
+    assert.equal((await fetch(`${base}/curate.html`, { headers: { Cookie: adminCookie } })).status, 200);
+    assert.equal((await fetch(`${base}/api/admin/curated/list`, { headers: { Cookie: adminCookie } })).status, 200);
+    assert.equal((await fetch(`${base}/curate.html`, { headers: { Cookie: friendCookie } })).status, 403);
+    assert.equal((await fetch(`${base}/api/admin/curated/list`, { headers: { Cookie: friendCookie } })).status, 403);
+    assert.equal((await fetch(`${base}/api/admin/curated/frame/../../etc/passwd`, { headers: { Cookie: adminCookie } })).status, 404);
+  } finally {
+    serverProc.kill();
+  }
+
+  console.log('[PASS] curatedStore 去重/合并/规则排序/演员规则/视觉导入/权限隔离/navGroup/SSRF 全部通过');
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}

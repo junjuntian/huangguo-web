@@ -229,6 +229,41 @@ button,input{font:inherit;color:inherit}
 .api-row .d{color:var(--muted)}
 .notes{padding-left:20px;line-height:1.9;color:#ccc;font-size:13.5px}
 
+/* 导航「更多来源」下拉菜单 */
+.nav-more-wrap{position:relative;display:inline-flex;align-items:center}
+.nav-more-btn{white-space:nowrap}
+.nav-more-menu{
+  position:absolute;top:calc(100% + 6px);left:0;min-width:144px;z-index:80;
+  background:#1b1b1b;border:1px solid var(--line);border-radius:8px;padding:6px;
+  box-shadow:0 14px 36px rgba(0,0,0,.72);display:flex;flex-direction:column;gap:2px;
+}
+.nav-more-menu[hidden]{display:none}
+.nav-more-menu a{display:block;padding:8px 12px;border-radius:6px;font-size:13px;color:#d4d4d4;white-space:nowrap}
+.nav-more-menu a:hover{background:rgba(255,255,255,.08);color:#fff}
+.nav-more-menu a.active{background:rgba(229,9,20,.2);color:#fff;font-weight:700}
+
+/* 精选档位徽章与管理员快捷微调栏 */
+.badge-tier{
+  position:absolute;top:8px;left:8px;padding:2px 7px;border-radius:4px;
+  font-size:11px;font-weight:800;backdrop-filter:blur(4px);letter-spacing:.3px;
+}
+.badge-tier-s{background:linear-gradient(135deg,#f59e0b,#e50914);color:#fff}
+.badge-tier-a{background:linear-gradient(135deg,#a855f7,#ec4899);color:#fff}
+.badge-tier-pin{background:#ffd166;color:#111}
+.card-admin-bar{
+  position:absolute;left:8px;bottom:10px;display:flex;gap:4px;opacity:0;
+  transition:opacity .15s;z-index:3;
+}
+.card:hover .card-admin-bar{opacity:1}
+.card-admin-bar button{
+  height:24px;min-width:24px;padding:0 6px;border-radius:4px;border:1px solid rgba(255,255,255,.22);
+  background:rgba(0,0,0,.78);color:#fff;font-size:11px;font-weight:700;cursor:pointer;
+}
+.card-admin-bar button:hover{background:var(--accent);border-color:var(--accent)}
+.card-admin-bar button.btn-tier-s:hover{background:#f59e0b;border-color:#f59e0b;color:#111}
+.card-admin-bar button.btn-tier-a:hover{background:#a855f7;border-color:#a855f7}
+@media(max-width:860px){.card-admin-bar{opacity:1}}
+
 footer{
   text-align:center;padding:24px 16px 36px;color:#555;font-size:12px;
   border-top:1px solid var(--line);

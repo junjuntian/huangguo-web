@@ -19,6 +19,24 @@ function decode(bytes) {
   });
 }
 
+function decodeWithPreview(bytes) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('python3', [fileURLToPath(new URL('./frame_preview.py', import.meta.url))], {
+      timeout: 9000,
+      env: { PATH: '/usr/bin:/bin', PYTHONPATH: process.env.HG_AV_LIB || '' },
+      stdio: ['pipe', 'pipe', 'ignore']
+    });
+    let result = '';
+    child.on('error', reject);
+    child.stdout.on('data', (s) => { result += s; });
+    child.stdin.on('error', () => {});
+    child.stdin.end(bytes);
+    child.on('close', () => {
+      try { resolve(JSON.parse(result)); } catch { reject(Error('分片抽帧失败')); }
+    });
+  });
+}
+
 export function parseMedia(text, url) {
   let duration=0, seq=0, key=null, init='', seconds=0;
   const segments=[];
@@ -87,6 +105,60 @@ export async function inspectHls(url, read, decoder=decode) {
   }
   return {duration,pixels:Math.min(...frames.map(([w,h])=>Math.min(w,h))),
     speed:Math.round(bytes*8/Math.max(ms,1)),hashes:frames.map(f=>f[2]),variant};
+}
+
+export async function inspectHlsWithFrames(url, read, points = [0.35, 0.65], decoder = decodeWithPreview) {
+  const get = async (u) => {
+    const r = await read(u);
+    if (r.status !== 200) throw Error('媒体 HTTP ' + r.status);
+    return r;
+  };
+  let text, variant = '';
+  for (let i = 0; i < 3; i++) {
+    const r = await get(url);
+    text = r.body.toString('utf8');
+    url = r.url || url;
+    if (!text.startsWith('#EXTM3U')) throw Error('非 HLS');
+    if (text.includes('#EXTINF:')) break;
+    const best = highestVariant(text, url);
+    if (!best) throw Error('无清晰度线路');
+    url = variant = best;
+  }
+  const { segments, duration } = parseMedia(text, url);
+  const frames = [];
+  const hashes = [];
+  const dims = [];
+  let bytes = 0, ms = 0;
+  const small = new Map();
+  async function aux(u) {
+    if (!small.has(u)) small.set(u, (await get(u)).body);
+    return small.get(u);
+  }
+  for (const at of points) {
+    const seg = segments.find((x) => x.end >= duration * at) || segments[segments.length - 1];
+    const start = performance.now();
+    let data = (await get(seg.url)).body;
+    ms += performance.now() - start;
+    bytes += data.length;
+    if (seg.key) {
+      const iv = Buffer.from((seg.key.iv || seg.seq.toString(16)).padStart(32, '0'), 'hex');
+      const decipher = createDecipheriv('aes-128-cbc', await aux(seg.key.url), iv);
+      data = Buffer.concat([decipher.update(data), decipher.final()]);
+    }
+    if (seg.init) data = Buffer.concat([await aux(seg.init), data]);
+    const f = await decoder(data);
+    dims.push(Math.min(f[0], f[1]));
+    hashes.push(f[2]);
+    frames.push(f[3] ? Buffer.from(f[3], 'base64') : Buffer.alloc(0));
+  }
+  return {
+    duration,
+    pixels: Math.min(...dims),
+    speed: Math.round(bytes * 8 / Math.max(ms, 1)),
+    hashes,
+    frames,
+    variant
+  };
 }
 
 export function highestVariant(text,url) {

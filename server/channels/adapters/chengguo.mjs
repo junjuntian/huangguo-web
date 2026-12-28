@@ -437,7 +437,7 @@ export function createChengguoAdapter(cfg = {}) {
         });
       }
 
-      const wantHevc = preferredSource === 'h265' && !!h265Url;
+      const wantHevc = (preferredSource === 'h265' || preferredSource === 'auto-h265') && !!h265Url;
       const url = wantHevc ? h265Url : (h264Url || h265Url);
       const activeSource = wantHevc ? 'h265' : (h264Url ? 'h264' : 'h265');
       const activeSourceName = activeSource === 'h265' ? 'HEVC' : 'H.264';

@@ -106,6 +106,10 @@ try {
   const playRes = await adapter.play('abc123def456');
   assert.equal(playRes.url, streamUrl);
   assert.equal(playRes.preferProxy, false);
+  assert.equal(adapter.isIssuedMediaHost('cdn.example.org'), true, 'play 签发域名应进入短期白名单');
+  assert.equal(adapter.isIssuedMediaHost('unissued.example.org'), false, '未签发域名应返回 false');
+  adapter.rememberMediaHost('https://127.0.0.1/bad.m3u8');
+  assert.equal(adapter.isIssuedMediaHost('127.0.0.1'), false, '私网域名绝不能进入白名单');
 } finally {
   globalThis.fetch = origFetch;
 }

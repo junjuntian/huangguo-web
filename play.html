@@ -405,7 +405,16 @@ async function playStream(direct, fallback, triedFallback, resumeAt) {
     return;
   }
 
-  hlsPlayer = new window.Hls({ lowLatencyMode: false });
+  hlsPlayer = new window.Hls({
+    lowLatencyMode: false,
+    maxBufferLength: 60,
+    maxMaxBufferLength: 120,
+    maxBufferHole: 0.8,
+    fragLoadingTimeOut: 25000,
+    fragLoadingMaxRetry: 4,
+    manifestLoadingTimeOut: 15000,
+    manifestLoadingMaxRetry: 3
+  });
   hlsPlayer.loadSource(direct);
   hlsPlayer.attachMedia(video);
   hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED, function () {
@@ -481,19 +490,22 @@ async function loadEpisode(ep, push) {
   try {
     const d = await getPlay(DATA.id, DATA.ep);
     if (!d.url) throw Error('未取到播放地址');
+    const preferHevc = !!(d.hevc && d.hevc !== d.url && canPlayHevc());
     STREAM = {
       h264: d.url,
       h264Proxy: d.proxy || '',
       hevc: d.hevc || '',
       hevcProxy: d.hevcProxy || '',
-      codec: 'h264',
+      codec: preferHevc ? 'hevc' : 'h264',
       source: d.source || 'dx150',
       declaredDuration: d.declaredDuration || 0,
       resolution: '',
       note: ''
     };
     updateCodecButtons();
-    $('#btn-source').href = STREAM.h264;
+    const initUrl = preferHevc ? STREAM.hevc : STREAM.h264;
+    const initFallback = preferHevc ? STREAM.hevcProxy : STREAM.h264Proxy;
+    $('#btn-source').href = initUrl;
 
     // 断点续播检查：若该集有未看完的历史秒数则自动跳转
     let resumeAt = 0;
@@ -504,7 +516,7 @@ async function loadEpisode(ep, push) {
     }
 
     renderStreamStatus();
-    playStream(STREAM.h264, STREAM.h264Proxy || null, false, resumeAt);
+    playStream(initUrl, initFallback || null, false, resumeAt);
   } catch (e) {
     const reason = String((e && e.message) || e || '未知错误');
     setPlayerStatus('播放地址解析失败：' + reason, 'bad');

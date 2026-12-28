@@ -127,6 +127,16 @@ let DATA = {
 };
 
 function qs(k, d) { const v = new URLSearchParams(location.search).get(k); return v === null ? d : v; }
+function canPlayHevc() {
+  try {
+    if (window.MediaSource && typeof window.MediaSource.isTypeSupported === 'function') {
+      if (window.MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.90"')
+        || window.MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.90"')) return true;
+    }
+    const v = document.createElement('video');
+    return !!(v.canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"') || v.canPlayType('video/mp4; codecs="hev1.1.6.L120.90"'));
+  } catch (e) { return false; }
+}
 function fmtTime(s) {
   s = Math.max(0, Math.floor(Number(s) || 0));
   const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
@@ -372,7 +382,16 @@ async function playMedia(primaryUrl, fallbackUrl, triedFallback, resumeAt) {
     return;
   }
 
-  hlsPlayer = new window.Hls({ lowLatencyMode: false });
+  hlsPlayer = new window.Hls({
+    lowLatencyMode: false,
+    maxBufferLength: 60,
+    maxMaxBufferLength: 120,
+    maxBufferHole: 0.8,
+    fragLoadingTimeOut: 25000,
+    fragLoadingMaxRetry: 4,
+    manifestLoadingTimeOut: 15000,
+    manifestLoadingMaxRetry: 3
+  });
   hlsPlayer.loadSource(primaryUrl);
   hlsPlayer.attachMedia(video);
   hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED, () => {
@@ -424,6 +443,7 @@ async function loadEpisode(ep, push, preferredSource, resumeOverride) {
   try {
     const qsObj = new URLSearchParams({ id: DATA.id, ep: DATA.ep });
     if (preferredSource) qsObj.set('source', preferredSource);
+    else if (DATA.ch === 'chengguo' && canPlayHevc()) qsObj.set('prefer', 'auto-h265');
     const r = await fetch(`/api/custom/${encodeURIComponent(DATA.ch)}/play?` + qsObj.toString());
     if (r.status === 401) { location.replace('/login'); return; }
     const d = await r.json();

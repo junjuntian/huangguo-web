@@ -146,7 +146,9 @@ git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
 
 ### 玩偶聚合（`hkdoll`）、真人精选（`curated`）与键盘快筛工作台（`/curate.html`）
 
-- **`hkdoll` 适配器**（`server/channels/adapters/hkdoll.mjs`）：支持 38 个厂牌分类、搜索、分页、详情标签、双层 XOR 播放地址解密及男同过滤。封面走 `hg` 代理补齐 `Referer`，播放流默认走浏览器直连（`preferProxy: false`）；`allowPublicProbe: true` 仅对服务端内部只读 PyAV 探测（`raw=true`）放行任意公网 HTTPS 域名，对外 `/proxy` 端点仍严格遵循 `allowedMediaHosts` 白名单与 SSRF 防护。
+  - 播放流默认走浏览器直连（`preferProxy: false`），并支持动态签发域名短期白名单（`rememberMediaHost` / `isIssuedMediaHost`），当直连被 403 或失败时自动回退经 `hg` 流式代理转发；
+  - `/api/custom/:id/proxy` 已升级为 TS/MP4 二进制分片真流式转发（`proxyMediaStream` + `X-Accel-Buffering: no` + Caddy `flush_interval -1`），支持 `Range` 透传与客户端断连即毁；
+  - `play.html` 与 `channel-play.html` 已调优 `hls.js` 预缓冲窗口（60s/120s）与重试策略，支持 HEVC 的浏览器默认优先 H.265 播放（失败自动无缝回退 H.264）。
 - **导航分组折叠（`navGroup: "more"`）**：在 `/etc/huangguo-channels.json` 中标记 `"navGroup": "more"` 的频道会自动折叠进一级导航「更多来源 ▾」下拉菜单，黄果首页/排行榜/专题稳居最前，重复底层源（`md91`、`dnz`、`jkun`、`taohua`）保留完整访问能力而不占一级导航宽度。
 - **真人精选仓库与频道**（`server/channels/curatedStore.mjs`、`server/channels/adapters/curated.mjs`）：
   - 仅扫描真人底层源（`hkdoll`、`tangxin`、`md91`、`dnz`、`jkun`、`taohua`），自动过滤 AI 短剧/动漫/3D/男同内容；

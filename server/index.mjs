@@ -538,7 +538,7 @@ async function handleCustomApi(req, res, reqUrl, session) {
   if (action === 'play') {
     const itemId = reqUrl.searchParams.get('id') || decodeURIComponent(parts[2] || '');
     const ep = reqUrl.searchParams.get('ep') || '1';
-    const preferredSource = reqUrl.searchParams.get('source') || '';
+    const preferredSource = reqUrl.searchParams.get('source') || reqUrl.searchParams.get('prefer') || '';
     const info = hd ? await hd.play(ch.id,itemId,ep,preferredSource) : await ch.adapter.play(itemId, ep, preferredSource);
     const proxyChId = info.proxyChannelId || ch.id;
     const proxy = `${origin}/api/custom/${encodeURIComponent(proxyChId)}/proxy?url=${encodeURIComponent(info.url)}`;
@@ -559,7 +559,24 @@ async function handleCustomApi(req, res, reqUrl, session) {
 
   if (action === 'proxy') {
     const target = reqUrl.searchParams.get('url') || '';
-    const proxied = await channelManager.proxyMedia(ch, target, origin);
+    const proxied = await channelManager.proxyMediaStream(ch, target, origin, String(req.headers.range || ''));
+    if (proxied.stream) {
+      const headers = {
+        ...BASE_SECURITY_HEADERS,
+        'Content-Type': proxied.contentType,
+        'Cache-Control': proxied.cache || 'no-store',
+        'X-Accel-Buffering': 'no'
+      };
+      if (proxied.contentLength) headers['Content-Length'] = proxied.contentLength;
+      if (proxied.contentRange) headers['Content-Range'] = proxied.contentRange;
+      if (proxied.acceptRanges) headers['Accept-Ranges'] = proxied.acceptRanges;
+      res.writeHead(proxied.status, headers);
+      const nodeStream = Readable.fromWeb(proxied.stream);
+      req.on('close', () => { if (!res.writableEnded) nodeStream.destroy(); });
+      nodeStream.on('error', () => { if (!res.writableEnded) res.end(); });
+      nodeStream.pipe(res);
+      return;
+    }
     res.writeHead(proxied.status, {
       ...BASE_SECURITY_HEADERS,
       'Content-Type': proxied.contentType,

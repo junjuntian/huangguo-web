@@ -144,6 +144,63 @@ try {
   assert.equal(health.length, 3);
   assert.ok(health.every((h) => h.ok), '所有自定义频道健康检查应通过');
 
+  // 7. proxyMediaStream 流式透传测试（非 m3u8 二进制直接返回可读 stream，不缓冲为 Buffer）
+  const streamServer = http.createServer((req, res) => {
+    assert.equal(req.headers.range, 'bytes=0-15');
+    res.writeHead(206, {
+      'Content-Type': 'video/mp2t',
+      'Content-Length': '16',
+      'Content-Range': 'bytes 0-15/100',
+      'Accept-Ranges': 'bytes'
+    });
+    res.end(Buffer.alloc(16, 0x47));
+  });
+  await new Promise((resolve) => streamServer.listen(0, '127.0.0.1', resolve));
+  const streamPort = streamServer.address().port;
+  try {
+    const streamMgr = createChannelManager({
+      CUSTOM_CHANNELS_JSON: JSON.stringify({
+        channels: [
+          {
+            id: 'stream-ch',
+            name: '流式测试',
+            adapter: 'static-json',
+            indexUrl: `${base}/static-index.json`,
+            allowedMediaHosts: ['cdn.example.org']
+          }
+        ]
+      })
+    });
+    const sch = streamMgr.getChannel('stream-ch');
+    // 未在白名单内的 127.0.0.1 依然 403
+    const blocked = await streamMgr.proxyMediaStream(sch, `http://127.0.0.1:${streamPort}/seg.ts`, 'https://hg.example.org', 'bytes=0-15');
+    assert.equal(blocked.status, 403);
+    // 放开自定义测试对象验证流对象返回
+    const fakeCh = { ...sch, adapterType: 'static-json', allowedMediaHosts: [], adapter: { isIssuedMediaHost: () => false } };
+    const origFn = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      assert.equal(init.headers.Range, 'bytes=0-15');
+      return new Response(Buffer.alloc(16, 0x47), {
+        status: 206,
+        headers: { 'content-type': 'video/mp2t', 'content-length': '16', 'content-range': 'bytes 0-15/100', 'accept-ranges': 'bytes' }
+      });
+    };
+    try {
+      const streamed = await streamMgr.proxyMediaStream(fakeCh, 'https://cdn.example.org/seg.ts', 'https://hg.example.org', 'bytes=0-15');
+      assert.equal(streamed.status, 206);
+      assert.ok(streamed.stream, '二进制分片应直接返回 ReadableStream');
+      assert.equal(streamed.contentLength, '16');
+      assert.equal(streamed.contentRange, 'bytes 0-15/100');
+      const reader = streamed.stream.getReader();
+      const { value } = await reader.read();
+      assert.equal(value.length, 16);
+    } finally {
+      globalThis.fetch = origFn;
+    }
+  } finally {
+    streamServer.close();
+  }
+
   console.log('[PASS] 静态 JSON 索引适配器（分类/搜索/分页/详情/播放/缓存）');
   console.log('[PASS] 公开分页 API 适配器（分类/搜索/分页/详情/播放/缓存）');
   console.log('[PASS] 多源聚合适配器（跨源搜索/自动去重/多线路切换）');

@@ -154,9 +154,28 @@ export function createChannelManager(env = process.env, extraDeps = {}) {
       return true;
     }
     if (ch.allowedMediaHosts.length > 0) {
-      return ch.allowedMediaHosts.some((h) => host === h || host.endsWith('.' + h));
+      if (ch.allowedMediaHosts.some((h) => host === h || host.endsWith('.' + h))) return true;
+      if (u.protocol === 'https:' && typeof ch.adapter.isIssuedMediaHost === 'function' && ch.adapter.isIssuedMediaHost(host)) {
+        return true;
+      }
+      return false;
     }
     return true;
+  }
+
+  function rewriteM3u8Body(ch, text, targetUrl, origin) {
+    const base = new URL(targetUrl);
+    const rw = (href) => {
+      const abs = new URL(href, base).href;
+      ch.adapter.rememberMediaHost?.(abs);
+      return `${origin}/api/custom/${encodeURIComponent(ch.id)}/proxy?url=${encodeURIComponent(abs)}`;
+    };
+    return text.split('\n').map((line) => {
+      const t = line.trim();
+      if (!t) return line;
+      if (t.startsWith('#')) return line.replace(/URI="([^"]+)"/gi, (_, p1) => `URI="${rw(p1)}"`);
+      return rw(t);
+    }).join('\n');
   }
 
   async function proxyMedia(ch, targetUrl, origin, raw = false) {
@@ -193,21 +212,77 @@ export function createChannelManager(env = process.env, extraDeps = {}) {
 
     // m3u8 自动重写分片与密钥 URI 走同频道代理，确保 Referer 透传
     if (buf.subarray(0, 7).toString('utf8') === '#EXTM3U') {
-      const base = new URL(targetUrl);
-      const rw = (href) => {
-        const abs = new URL(href, base).href;
-        return `${origin}/api/custom/${encodeURIComponent(ch.id)}/proxy?url=${encodeURIComponent(abs)}`;
-      };
-      const rewritten = buf.toString('utf8').split('\n').map((line) => {
-        const t = line.trim();
-        if (!t) return line;
-        if (t.startsWith('#')) return line.replace(/URI="([^"]+)"/gi, (_, p1) => `URI="${rw(p1)}"`);
-        return rw(t);
-      }).join('\n');
+      const rewritten = rewriteM3u8Body(ch, buf.toString('utf8'), targetUrl, origin);
       return { status: 200, contentType: 'application/vnd.apple.mpegurl', cache: 'no-store', body: Buffer.from(rewritten, 'utf8') };
     }
 
     return { status: 200, contentType: ct, cache: 'public, max-age=3600', body: buf };
+  }
+
+  async function proxyMediaStream(ch, targetUrl, origin, rangeHeader = '') {
+    const originalUrl = targetUrl;
+    if (!isAllowedProxyTarget(ch, targetUrl, false)) {
+      return { status: 403, contentType: 'application/json', body: Buffer.from(JSON.stringify({ error: 'Proxy host not allowed' })) };
+    }
+    const headers = { 'User-Agent': ch.userAgent };
+    if (ch.referer) headers.Referer = ch.referer;
+    const isLikelyM3u8 = /\.m3u8(\?|$)/i.test(targetUrl);
+    if (!isLikelyM3u8 && /^bytes=\d*-\d*$/i.test(String(rangeHeader || '').trim())) {
+      headers.Range = String(rangeHeader).trim();
+    }
+
+    let r;
+    for (let redirects = 0; redirects <= 4; redirects++) {
+      r = await fetch(targetUrl, {
+        headers: { ...headers, ...ch.adapter.mediaHeaders?.(targetUrl) },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30000)
+      });
+      if (![301, 302, 303, 307, 308].includes(r.status)) break;
+      await r.body?.cancel();
+      const location = r.headers.get('location');
+      if (!location || redirects === 4) throw new Error('媒体重定向异常');
+      targetUrl = new URL(location, targetUrl).href;
+      if (!isAllowedProxyTarget(ch, targetUrl, false)) {
+        return { status: 403, contentType: 'text/plain', body: Buffer.from('Proxy redirect not allowed') };
+      }
+    }
+
+    const ct = r.headers.get('content-type') || 'application/octet-stream';
+    const isM3u8 = /\.m3u8(\?|$)/i.test(targetUrl) || /mpegurl/i.test(ct);
+    const needsImageTransform = typeof ch.adapter.transformImage === 'function'
+      && (/image\/|octet-stream/i.test(ct) || /\.(jpg|jpeg|png|webp|enc)(\?|$)/i.test(originalUrl));
+
+    if (!r.ok || isM3u8 || needsImageTransform) {
+      const chunks = [];
+      let length = 0;
+      for await (const chunk of r.body || []) {
+        length += chunk.length;
+        if (length > 32 * 1024 * 1024) throw Error('媒体分片过大');
+        chunks.push(chunk);
+      }
+      const buf = Buffer.concat(chunks);
+      if (!r.ok) return { status: r.status, contentType: ct, body: buf, url: targetUrl };
+      if (needsImageTransform) {
+        const image = ch.adapter.transformImage?.(originalUrl, buf);
+        if (image) return image;
+      }
+      if (buf.subarray(0, 7).toString('utf8') === '#EXTM3U') {
+        const rewritten = rewriteM3u8Body(ch, buf.toString('utf8'), targetUrl, origin);
+        return { status: 200, contentType: 'application/vnd.apple.mpegurl', cache: 'no-store', body: Buffer.from(rewritten, 'utf8') };
+      }
+      return { status: 200, contentType: ct, cache: 'public, max-age=3600', body: buf };
+    }
+
+    return {
+      status: r.status,
+      contentType: ct,
+      contentLength: r.headers.get('content-length') || '',
+      contentRange: r.headers.get('content-range') || '',
+      acceptRanges: r.headers.get('accept-ranges') || '',
+      cache: 'public, max-age=3600',
+      stream: r.body
+    };
   }
 
   async function healthAll() {
@@ -224,5 +299,5 @@ export function createChannelManager(env = process.env, extraDeps = {}) {
     return out;
   }
 
-  return { listChannels, getChannel, proxyMedia, healthAll };
+  return { listChannels, getChannel, proxyMedia, proxyMediaStream, healthAll };
 }

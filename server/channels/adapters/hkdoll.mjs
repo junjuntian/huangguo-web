@@ -11,6 +11,8 @@ const DETAIL_CACHE_TTL_MS = 90 * 1000;
 const DETAIL_CACHE_MAX = 80;
 const CAT_CACHE_TTL_MS = 10 * 60 * 1000;
 const LIST_CACHE_MAX = 120;
+const ISSUED_HOST_TTL_MS = 2 * 3600 * 1000;
+const ISSUED_HOST_MAX = 200;
 
 export function isPrivateOrUnsafeUrl(raw) {
   let u;
@@ -177,7 +179,34 @@ export function createHkdollAdapter(cfg) {
 
   const listCache = new Map();
   const detailHtmlCache = new Map();
+  const issuedHosts = new Map();
   let catCache = null;
+
+  function rememberMediaHost(rawUrl) {
+    if (!rawUrl || isPrivateOrUnsafeUrl(rawUrl)) return;
+    let u;
+    try { u = new URL(rawUrl); } catch { return; }
+    if (u.protocol !== 'https:') return;
+    const host = u.hostname.toLowerCase();
+    issuedHosts.set(host, Date.now() + ISSUED_HOST_TTL_MS);
+    if (issuedHosts.size > ISSUED_HOST_MAX) {
+      issuedHosts.delete(issuedHosts.keys().next().value);
+    }
+  }
+
+  function isIssuedMediaHost(hostname) {
+    const host = String(hostname || '').toLowerCase();
+    if (!host) return false;
+    const now = Date.now();
+    for (const [k, until] of issuedHosts) {
+      if (until <= now) issuedHosts.delete(k);
+    }
+    if (issuedHosts.has(host)) return true;
+    for (const k of issuedHosts.keys()) {
+      if (host.endsWith('.' + k)) return true;
+    }
+    return false;
+  }
 
   async function fetchHtml(pathOrUrl) {
     const target = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : new URL(pathOrUrl, base).href;
@@ -313,6 +342,7 @@ export function createHkdollAdapter(cfg) {
     const stream = decodeEmbedToken(embedUrl);
     if (!stream || isPrivateOrUnsafeUrl(stream)) throw new Error('hkdoll 解密后的播放地址无效或被拦截');
     if (!stream.startsWith('https://')) throw new Error('hkdoll 仅允许 HTTPS 播放流');
+    rememberMediaHost(stream);
     return { url: stream, preferProxy: false };
   }
 
@@ -336,5 +366,5 @@ export function createHkdollAdapter(cfg) {
     }
   }
 
-  return { getCategories, list, detail, play, health };
+  return { getCategories, list, detail, play, health, rememberMediaHost, isIssuedMediaHost };
 }

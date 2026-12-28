@@ -42,7 +42,7 @@ export function createQuality(manager, primary, path, inspect=inspectHls) {
   function lines(id,item){
     const ch=channel(id);
     if(!ch || ch.adapter.externalUrl) return [];
-    if(ch.adapterType==='aggregate') return ch.adapter.candidates(item);
+    if(typeof ch.adapter.candidates==='function') return ch.adapter.candidates(item);
     return [{channelId:id,itemId:String(item)}];
   }
   const identity=(line,ep)=>JSON.stringify([line.channelId,line.itemId,String(ep)]);
@@ -102,10 +102,22 @@ export function createQuality(manager, primary, path, inspect=inspectHls) {
           if(!p.url) continue;
           // Analysis is for future selections. Playback never waits for a frame.
           measure({channelId:row.channelId,itemId:row.itemId},row.ep,p).catch(()=>{});
-          if(choices.length===1 && id===ch.id) return {...p,proxyChannelId:ch.id};
-          return {...p,preferProxy:true,proxyChannelId:ch.id,activeSource:ch.id,activeSourceName:ch.name,
-            lines:choices.map(x=>({channelId:x.channelId,channelName:channel(x.channelId).name,
-              label:channel(x.channelId).name+(x.pixels?' · '+x.pixels+'P':'')}))};
+          const effectiveProxyChannelId = p.proxyChannelId || ch.id;
+          const preferProxy = p.preferProxy !== undefined ? !!p.preferProxy : (ch.proxyMedia !== undefined ? !!ch.proxyMedia : true);
+          const uniqueLines = [];
+          const seenCh = new Set();
+          for (const x of choices) {
+            if (seenCh.has(x.channelId)) continue;
+            seenCh.add(x.channelId);
+            uniqueLines.push({
+              channelId: x.channelId,
+              channelName: channel(x.channelId).name,
+              label: channel(x.channelId).name + (x.pixels ? ' · ' + x.pixels + 'P' : '')
+            });
+          }
+          if(choices.length===1 && id===ch.id) return {...p,proxyChannelId:effectiveProxyChannelId};
+          return {...p,preferProxy,proxyChannelId:effectiveProxyChannelId,activeSource:ch.id,activeSourceName:ch.name,
+            lines:uniqueLines};
         }catch(e){failure=e;}
       }
       throw failure || Error('暂无可用播放线路');

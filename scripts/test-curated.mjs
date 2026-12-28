@@ -15,6 +15,7 @@ import {
   effectiveScore
 } from '../server/channels/curatedStore.mjs';
 import { createChannelManager } from '../server/channels/manager.mjs';
+import { createQuality } from '../server/channels/quality.mjs';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-curated-test-'));
 const curatedFile = path.join(tmpDir, 'curated.json');
@@ -175,6 +176,28 @@ try {
   const curAdapter = manager.getChannel('curated').adapter;
   assert.equal(curAdapter.candidates(r1.item.id).length, 2);
   assert.equal(curAdapter.candidates(r1.item.id)[0].channelId, 'tangxin', '1080P 线路应排在 720P 前面');
+
+  // curated 代理拦截与 quality.play 底层代理频道透传测试
+  const curCh = manager.getChannel('curated');
+  assert.equal((await manager.proxyMedia(curCh, 'https://cdn.example.org/a.m3u8', 'https://hg.example.org', false)).status, 403);
+  const qManager = createChannelManager({
+    CUSTOM_CHANNELS_JSON: JSON.stringify({
+      channels: [
+        { id: 'curated', name: '真人精选', adapter: 'curated' },
+        { id: 'tangxin', name: '糖心 Vlog', adapter: 'static-json', indexUrl: 'https://example.org/t.json', proxyMedia: true },
+        { id: 'hkdoll', name: '玩偶聚合', adapter: 'hkdoll', site: 'https://hongkongdollvideo.com', proxyMedia: false }
+      ]
+    })
+  }, { curatedStore: store });
+  qManager.getChannel('tangxin').adapter.play = async () => ({ url: 'https://t.example.org/1.m3u8', preferProxy: true });
+  qManager.getChannel('hkdoll').adapter.play = async () => ({ url: 'https://h.example.org/2.m3u8', preferProxy: false });
+  const hdCur = createQuality(qManager, null, null, async () => { throw Error('skip'); });
+  const playR1 = await hdCur.play('curated', r1.item.id, '1');
+  assert.equal(playR1.proxyChannelId, 'tangxin', 'curated 应透传底层 proxyChannelId=tangxin');
+  assert.equal(playR1.preferProxy, true, '应保留 tangxin 的 preferProxy=true');
+  const playBody = await hdCur.play('curated', bodyItem.id, '1');
+  assert.equal(playBody.proxyChannelId, 'hkdoll', 'curated 应透传底层 proxyChannelId=hkdoll');
+  assert.equal(playBody.preferProxy, false, '应保留 hkdoll 的 preferProxy=false 直连');
 
   // 5. 权限隔离测试：普通朋友账号直访 /curate.html 与 /api/admin/curated/list 必须 403
   const port = 18000 + Math.floor(Math.random() * 10000);

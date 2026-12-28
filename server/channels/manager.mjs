@@ -139,6 +139,7 @@ export function createChannelManager(env = process.env, extraDeps = {}) {
   }
 
   function isAllowedProxyTarget(ch, targetUrl, raw = false) {
+    if (ch.adapterType === 'curated' || ch.adapterType === 'aggregate') return false;
     let u;
     try { u = new URL(targetUrl); } catch { return false; }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;

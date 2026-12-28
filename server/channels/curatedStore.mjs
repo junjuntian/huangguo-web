@@ -222,8 +222,10 @@ export function createCuratedStore({
     updatedAt: null,
     actorRules: { boosted: [], blocked: [] },
     scanMeta: { lastScanAt: null, scannedCount: 0, keptCount: 0, droppedCount: 0 },
+    droppedKeys: [],
     items: []
   };
+  let droppedSet = new Set();
 
   let scanStopFlag = false;
   let scanStatus = {
@@ -262,8 +264,10 @@ export function createCuratedStore({
           scanMeta: parsed.scanMeta && typeof parsed.scanMeta === 'object'
             ? parsed.scanMeta
             : { lastScanAt: null, scannedCount: 0, keptCount: 0, droppedCount: 0 },
+          droppedKeys: Array.isArray(parsed.droppedKeys) ? parsed.droppedKeys.slice(-20000) : [],
           items: Array.isArray(parsed.items) ? parsed.items : []
         };
+        droppedSet = new Set(state.droppedKeys);
         let normalizedChanged = false;
         for (const it of state.items) {
           const nextStudio = normalizeStudioName(it.studio, it.title, it.tags);
@@ -662,15 +666,33 @@ export function createCuratedStore({
     return state.items.some((it) => (it.lines || []).some((l) => l.channelId === channelId && String(l.itemId) === sid));
   }
 
+  function markDropped(channelId, itemId) {
+    const key = `${channelId}:${itemId}`;
+    if (droppedSet.has(key)) return;
+    droppedSet.add(key);
+    state.droppedKeys.push(key);
+    if (state.droppedKeys.length > 20000) {
+      const removed = state.droppedKeys.shift();
+      droppedSet.delete(removed);
+    }
+  }
+
   async function collectCandidates(manager, targetCount, allowedSources) {
     const listAll = manager.listChannels();
     const targetSources = listAll
       .filter((c) => !EXCLUDED_ADAPTERS.has(c.adapter))
       .filter((c) => (allowedSources?.length ? allowedSources.includes(c.id) : DEFAULT_REAL_SOURCES.includes(c.id)));
 
+    const seenLineSet = new Set();
+    for (const it of state.items) {
+      for (const l of (it.lines || [])) {
+        seenLineSet.add(`${l.channelId}:${l.itemId}`);
+      }
+    }
+
     const rawPool = [];
     const seenKeys = new Set();
-    const perSourceQuota = Math.max(120, Math.ceil((targetCount * 1.4) / Math.max(1, targetSources.length)));
+    const perSourceQuota = Math.max(150, Math.ceil((targetCount * 1.6) / Math.max(1, targetSources.length)));
 
     for (const meta of targetSources) {
       if (scanStopFlag) break;
@@ -681,7 +703,7 @@ export function createCuratedStore({
       if (ch.adapterType === 'hkdoll') {
         for (const cat of HKDOLL_PRIORITY_CATS) {
           if (scanStopFlag || taken >= perSourceQuota) break;
-          for (let page = 1; page <= 4; page++) {
+          for (let page = 1; page <= 15; page++) {
             if (scanStopFlag || taken >= perSourceQuota) break;
             try {
               const res = await ch.adapter.list({ category: cat, page, size: 36 });
@@ -690,9 +712,8 @@ export function createCuratedStore({
               for (const it of items) {
                 if (!it?.id || !it?.title) continue;
                 if (isNonRealOrBlocked(it.title, it.tags, '', { author: it.author, studio: cat === 'all' ? '' : cat })) continue;
-                if (hasSeenLine(ch.id, it.id)) continue;
                 const key = `${ch.id}:${it.id}`;
-                if (seenKeys.has(key)) continue;
+                if (seenLineSet.has(key) || droppedSet.has(key) || seenKeys.has(key)) continue;
                 seenKeys.add(key);
                 rawPool.push({
                   channelId: ch.id,
@@ -714,7 +735,7 @@ export function createCuratedStore({
           }
         }
       } else {
-        const maxPages = ch.adapterType === 'static-json' ? 20 : 12;
+        const maxPages = ch.adapterType === 'static-json' ? 80 : 60;
         for (let page = 1; page <= maxPages; page++) {
           if (scanStopFlag || taken >= perSourceQuota) break;
           try {
@@ -724,9 +745,8 @@ export function createCuratedStore({
             for (const it of items) {
               if (!it?.id || !it?.title) continue;
               if (isNonRealOrBlocked(it.title, it.tags, '', { author: it.author })) continue;
-              if (hasSeenLine(ch.id, it.id)) continue;
               const key = `${ch.id}:${it.id}`;
-              if (seenKeys.has(key)) continue;
+              if (seenLineSet.has(key) || droppedSet.has(key) || seenKeys.has(key)) continue;
               seenKeys.add(key);
               rawPool.push({
                 channelId: ch.id,
@@ -810,6 +830,7 @@ export function createCuratedStore({
             const q = await inspect(p.url, (u) => manager.proxyMedia(ch, u, '', true));
             if (!q || (Number(q.pixels) || 0) < 720 || (Number(q.duration) || 0) < 60) {
               scanStatus.droppedLowRes++;
+              markDropped(cand.channelId, cand.itemId);
             } else {
               const idInfo = extractVideoIdentity(cand.title);
               const existing = findByIdentityOrHash(cand, q.hashes, q.duration);
@@ -856,6 +877,7 @@ export function createCuratedStore({
             }
           } catch {
             scanStatus.droppedDead++;
+            markDropped(cand.channelId, cand.itemId);
           } finally {
             scanStatus.processed++;
             sinceSave++;

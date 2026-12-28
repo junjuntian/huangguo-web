@@ -199,6 +199,82 @@ try {
   ]);
   assert.equal(aiStore.findById('cur_ai_1').tier, 'rejected', '视觉导入不得将 AI 短剧翻回非 rejected');
 
+  // 3c. 翻页扩容越过旧 12 页上限 + droppedKeys 持久化不重复探测测试
+  const scanFile = path.join(tmpDir, 'curated-scan.json');
+  const probedIds = [];
+  const mockChannel = {
+    id: 'md91',
+    name: '91MD',
+    adapterType: 'maccms-api',
+    adapter: {
+      list: async ({ page }) => {
+        if (page <= 12) {
+          return { page, pagecount: 14, items: [{ id: `old_${page}`, title: `旧视频 第${page}号`, tags: [] }] };
+        }
+        if (page === 13) {
+          return {
+            page,
+            pagecount: 14,
+            items: [
+              { id: 'low_1', title: '低清测试样本 480P', tags: [] },
+              { id: 'dead_1', title: '死链测试样本', tags: [] }
+            ]
+          };
+        }
+        if (page === 14) {
+          return { page, pagecount: 14, items: [{ id: 'good_14', title: '高颜值露脸 1080P 第14页', tags: [] }] };
+        }
+        return { page, pagecount: 14, items: [] };
+      },
+      play: async (id) => {
+        probedIds.push(id);
+        if (id === 'dead_1') throw new Error('dead');
+        return { url: `https://example.org/${id}.m3u8` };
+      }
+    }
+  };
+  const mockScanManager = {
+    listChannels: () => [{ id: 'md91', name: '91MD', adapter: 'maccms-api' }],
+    getChannel: (id) => (id === 'md91' ? mockChannel : null),
+    proxyMedia: async () => ({ status: 200 })
+  };
+  const waitScanDone = async (s) => {
+    for (let i = 0; i < 100; i++) {
+      if (!s.getScanStatus().running) return s.getScanStatus();
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('模拟扫描超时');
+  };
+  const preSeedItems = Array.from({ length: 12 }, (_, idx) => ({
+    id: `cur_old_${idx + 1}`,
+    title: `旧视频 第${idx + 1}号`,
+    pixels: 1080,
+    durationSec: 600,
+    tier: 'B',
+    lines: [{ channelId: 'md91', channelName: '91MD', itemId: `old_${idx + 1}`, pixels: 1080, alive: true }]
+  }));
+  fs.writeFileSync(scanFile, JSON.stringify({ version: 1, items: preSeedItems, droppedKeys: [] }));
+  const mockInspect = async (url) => {
+    if (url.includes('low_1')) return { pixels: 480, duration: 600, speed: 1000, hashes: [], frames: [] };
+    return { pixels: 1080, duration: 900, speed: 4000, hashes: [], frames: [] };
+  };
+  const scanStore1 = createCuratedStore({ filePath: scanFile, framesDir, inspect: mockInspect });
+  scanStore1.startScan(mockScanManager, { targetCount: 10, concurrency: 2 });
+  const st1 = await waitScanDone(scanStore1);
+  assert.equal(st1.kept, 1, '应越过原 12 页上限在第 14 页采到 good_14 并入库');
+  assert.equal(st1.droppedLowRes, 1, '应丢弃低清样本');
+  assert.equal(st1.droppedDead, 1, '应丢弃死链样本');
+  const savedScan = JSON.parse(fs.readFileSync(scanFile, 'utf8'));
+  assert.ok(savedScan.droppedKeys.includes('md91:low_1'), 'low_1 应持久化到 droppedKeys');
+  assert.ok(savedScan.droppedKeys.includes('md91:dead_1'), 'dead_1 应持久化到 droppedKeys');
+
+  probedIds.length = 0;
+  const scanStore2 = createCuratedStore({ filePath: scanFile, framesDir, inspect: mockInspect });
+  scanStore2.startScan(mockScanManager, { targetCount: 10, concurrency: 2 });
+  const st2 = await waitScanDone(scanStore2);
+  assert.equal(st2.collected, 0, '重新加载后不得再次采集已记录的死链/低清或已入库条目');
+  assert.equal(probedIds.length, 0, '重新扫描时不得重复调用 play/inspect 探测死链与低清');
+
   // 4. 管理器 navGroup 与 allowPublicProbe（raw=true 放行公网，raw=false 严格白名单）
   const manager = createChannelManager({
     CUSTOM_CHANNELS_JSON: JSON.stringify({

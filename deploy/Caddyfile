@@ -1,11 +1,18 @@
 hg.tiantianebmy.top {
-    encode zstd gzip
-
     header {
         X-Robots-Tag "noindex, nofollow, noarchive"
         -Server
     }
 
-    # 所有流量统一交由 Node 鉴权网关处理，未登录时不暴露任何前端静态资源与接口信息
-    reverse_proxy 127.0.0.1:8787
+    @stream path /api/custom/*/proxy /media
+    handle @stream {
+        reverse_proxy 127.0.0.1:8787 {
+            flush_interval -1
+        }
+    }
+
+    handle {
+        encode zstd gzip
+        reverse_proxy 127.0.0.1:8787
+    }
 }

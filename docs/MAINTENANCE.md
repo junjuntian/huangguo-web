@@ -1,162 +1,189 @@
-# 独立维护手册
+# huangguo-web 独立维护与运维手册
 
-本文档面向 `junjuntian/huangguo-web` 独立维护分支，汇总配置外置、健康检查拨测与上游社区跟踪方法。
+本文档面向 `junjuntian/huangguo-web` 独立维护分支，汇总生产环境拓扑、频道架构、性能优化、真人精选与本地视觉打分运维、回归测试发布流程、本机访问分流及上游调研归档。
 
-## 1. 配置外置（热切换域名与 Worker）
+> 项目级硬性红线请同时遵守仓库根目录的 `AGENTS.md`。严禁将任何密码、令牌、私钥、订阅地址或生产数据文件写入本文档或提交 Git。
 
-### 前端配置：`config.js`
-所有前端易变参数已集中到根目录的 `config.js`（`window.HG_CONFIG`）：
+---
 
-- `site`：上游源站地址（当前为 `https://huangguoai.io`）
-- `worker`：播放解析 Worker 地址（部署完自己的 Worker 后替换为你的 `*.workers.dev`）
-- `imgKey` / `imgIv`：封面 AES-CBC 解密密钥与 IV
-- `sigSecret`：可选，与 Worker 环境变量 `HG_SIG_SECRET` 保持一致
-- `dxProtocol` / `dxEndpoints`：加密通道协议名与端点路径
-- `hlsUrls`：`hls.js` 公共 CDN 列表（优先直连公共 CDN，失败时自动回退 Worker `/hls.js`）
+## 1. 生产环境拓扑与关键路径
 
-### Worker 配置：`wrangler.toml` / Cloudflare 环境变量
-`worker/index.js` 已改为 ES Module 入口，直接读取 `env` 环境变量。平时上游更换域名、密钥或端点时，只需在 Cloudflare Dashboard（Workers -> Settings -> Variables）修改对应变量即可，无需改代码重发：
+- **代码仓库**：`git@github-codex:junjuntian/huangguo-web.git`（分支 `main`）
+- **生产 VPS**：SSH MCP 别名 `hg`（AWS 新加坡，`2 vCPU / 909 MiB 内存 / 0B Swap`）
+- **线上域名**：`https://hg.tiantianebmy.top`（Caddy 原生 ACME 管理 TLS 证书与自动续签）
 
-| 变量名 | 默认值 | 说明 |
+| 路径 | 用途 | 权限/说明 |
 |---|---|---|
-| `SITE_URL` | `https://huangguoai.io` | 上游源站地址 |
-| `IMG_KEY` / `IMG_IV` | `f5d965df75336270` / `97b60394abc2fbe1` | 封面 AES-CBC 解密参数 |
-| `DX_PROTOCOL` | `dx150-edge-v1` | 加密协议名 |
-| `DX_PLAYBACK_ENDPOINT` | `/api/playback/request` | 播放加密通道路径 |
-| `HLS_CDN_URLS` | jsdelivr + unpkg | 逗号分隔的 `hls.js` CDN 列表 |
-| `ALLOWED_ORIGINS` | `*` | CORS 允许的 Origin（可填逗号分隔白名单） |
-| `HG_SIG_SECRET` | 空（不校验） | 可选，通过 `npx wrangler secret put HG_SIG_SECRET` 开启 5 分钟窗口签名校验 |
+| `/opt/huangguo-web` | 生产代码目录 | Git 拉取 `main` 分支部署 |
+| `/etc/huangguo-web.env` | 服务环境变量 | 模板见 `deploy/huangguo-web.env.example`（含 `AUTH_USER` / `AUTH_PASS`、`CUSTOM_CHANNELS_FILE` 等，勿入 Git） |
+| `/etc/huangguo-channels.json` | 生产频道清单 | `root:www-data 0640`，变更后热加载 |
+| `/etc/caddy/Caddyfile` | Caddy 反向代理配置 | 模板见 `deploy/Caddyfile`，流式代理路径单独关闭缓冲 |
+| `/etc/systemd/system/huangguo-web.service` | 后端服务单元 | `User=www-data`，监听 `127.0.0.1:8787` |
+| `/etc/systemd/system/huangguo-web.service.d/hd.conf` | systemd 覆盖配置 | 设置 `HG_AV_LIB=/opt/huangguo-av19` 与 `HG_QUALITY_CACHE` |
+| `/opt/huangguo-av19` | PyAV 19.1.0 运行库 | 只读 Python 解码目录（供画质探测与双帧截取） |
+| `/opt/huangguo-plugins/yeguo-1.0.0.mjs` | 固定版本的野果插件 | `root 0644`，适配层校验 SHA-256，勿自动更新未审核版本 |
+| `/var/lib/huangguo-web/users.json` | 多用户账户存储 | `0600`，`scrypt` 随机盐哈希，不存明文密码 |
+| `/var/lib/huangguo-web/traffic.json` | 按账户流量统计 | `0600`，北京时间换日/换月，每 5s 及退出时原子保存 |
+| `/var/lib/huangguo-web/hd.json` | HLS 画质与画面指纹缓存 | 12 小时 TTL，最多 12000 条 |
+| `/var/lib/huangguo-web/curated.json` | 真人精选库与评分元数据 | `0600`，原子写入，保存规则分、视觉分、档位与演员黑白名单 |
+| `/var/lib/huangguo-web/curated-frames/` | 真人精选正片抽帧目录 | `www-data 0750`，每部保存 `_1.jpg` (35%) 与 `_2.jpg` (65%) 两张 480px JPEG |
+| `/var/lib/huangguo-web/curate-sync-token.json` | 临时同步令牌哈希 | 仅在使用本机视觉打分期间存在（2h 过期），用完立即吊销删除 |
 
-### 切换到自己的 Worker
-1. 部署自己的 Worker：`npx wrangler deploy`
-2. （可选）设置签名密钥：`npx wrangler secret put HG_SIG_SECRET`
-3. 把 `config.js` 中的 `worker` 改为你自己的 Worker 地址（如果设置了 `HG_SIG_SECRET`，同步更新 `sigSecret`）
-4. 在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 中配置：
-   - Variables：`HG_SITE_URL`（可选，默认 `https://huangguoai.io`）、`HG_WORKER_URL`（你的 Worker 地址）
-   - Secrets：`HG_SIG_SECRET`（如启用了签名校验）
+---
 
-## 2. 接口健康检查拨测
+## 2. 当前生产频道架构与导航分组
 
-- 本地手动运行（需 Node.js 18+）：
-  ```bash
-  node scripts/health-check.mjs
-  ```
-- 同时拨测自己的 Worker：
-  ```bash
-  WORKER_URL=https://你的worker.workers.dev node scripts/health-check.mjs
-  ```
-- 自动定时任务：`.github/workflows/health-check.yml` 每天北京时间 08:00 自动运行一次，也支持在 GitHub Actions 页面手动触发。失败时会自动分类输出原因（DNS/超时、WAF 拦截、加密协议变更、JSON 字段变更）。
+顶部导航严格保持黄果主站居首，重复度高的底层源通过 `"navGroup": "more"` 折叠进「更多来源 ▾」下拉菜单：
 
-## 4. VPS 自建部署（方案 B：`hg` / `hg.tiantianebmy.top`）
+1. **黄果主站**：`首页` · `排行榜` · `专题`
+2. **自定义频道（一级导航，共 10 个）**：
+   1. `真人精选`（`curated`）— 离线去重测活 `>=720P` 真人精品，默认按 `置顶 > S级(颜值露脸清晰) > A级(身材好清晰) > B级 > 待审` 排序
+   2. `玩偶聚合`（`hkdoll`）— 37 厂牌聚合，双层 XOR 解密播放直连
+   3. `糖心 Vlog`（`tangxin`，`static-json`）
+   4. `橙果短剧`（`chengguo`，`chengguo-api`）
+   5. `柚子短剧`（`youzi`，匿名访客会话）
+   6. `野果短剧`（`yeguo`，固定 SHA-256 插件）
+   7. `麻豆传媒`（`madou`，`aggregate`）
+   8. `精东影业`（`jingdong`，`aggregate`）
+   9. `天美传媒`（`tianmei`，`aggregate`）
+   10. `蜜桃传媒`（`mitao`，`aggregate`）
+3. **「更多来源 ▾」下拉（`navGroup: "more"`，共 4 个）**：`91MD (md91)` · `大奶子资源 (dnz)` · `JKun资源 (jkun)` · `桃花资源 (taohua)`（完整保留可访问）
+4. **通用入口**：`我的收藏` · `观看历史`
+5. **管理员专属（普通朋友账号不可见，直访返回 `403`）**：`快筛精选 (/curate.html)` · `账户管理 (/admin.html)`
 
-本仓库支持直接以零依赖 Node.js + Caddy 部署到自有 VPS：
+> 已永久移除的低质资源：`155`（`zy155`）、`FH`、`LB`、`金鹰`、`虎牙`，请勿重新加回。
 
-- **部署目录**：`/opt/huangguo-web`
-- **后端服务**：`systemd` 托管 `huangguo-web.service`，监听 `127.0.0.1:8787`，直接复用 `worker/index.js`
-- **环境变量**：`/etc/huangguo-web.env`（模板见 `deploy/huangguo-web.env.example`），修改后执行：
-  ```bash
-  sudo systemctl restart huangguo-web
-  ```
-- **自定义多数据源频道（可选）**：
-  - 支持 `static-json`（静态 JSON 二维数组或对象数组）与 `paginated-api`（标准分页 JSON 接口）两种独立适配器；
-  - 将 `deploy/channels.example.json` 复制到 VPS `/etc/huangguo-channels.json` 并按需填写你的合法/自建数据源（在 `/etc/huangguo-web.env` 中设置 `CUSTOM_CHANNELS_FILE=/etc/huangguo-channels.json`）；
-  - 修改 `/etc/huangguo-channels.json` 后自动热加载，全站导航栏将自动出现对应独立频道按钮，并拥有独立的 `channels.html` 与 `channel-play.html` 播放页，健康检查接口为 `/api/custom/health`。
-- **HTTPS 与证书自动续签**：由 Caddy 原生 ACME 管理（`/etc/caddy/Caddyfile`，模板见 `deploy/Caddyfile`），到期前自动续签，无需额外 cron。
-- **日常拉取更新**：
-  ```bash
-  cd /opt/huangguo-web && sudo git pull && sudo systemctl restart huangguo-web
-  ```
-- **检查服务与证书状态**：
-  ```bash
-  sudo systemctl status huangguo-web caddy --no-pager
-  sudo journalctl -u caddy -n 50 --no-pager
-  ```
+---
 
-## 5. 上游社区跟踪清单
+## 3. 核心功能与性能架构
 
-| 仓库 | 用途 | 最近核对的 HEAD |
-|---|---|---|
-| `DRDRDRRDDRDR/huangguo-web` | 原作者上游 | `c00e83d`（与当前 Fork 基准一致） |
-| `simple0907/xinhuangguo-web` | 社区其他开发者实现参考 | `d398845` |
+### 3.1 鉴权、多用户与流量统计
+- **隐蔽登录页**：未登录访问任意页面均渲染纯黑无信息 `Sign In` 页；按 IP 连续失败 5 次锁定 15 分钟。
+- **永久会话**：Cookie `sid_auth` 有效期 400 天并随访问滑动续期；多用户使用 `v2.<user>.<tokenVersion>.<mac>` 签名，禁用/删除/重设密码后递增 `tokenVersion` 立即踢下线。
+- **账户管理后台（`/admin.html`）**：仅管理员可见，支持新建（随机 12 位强密码）、一次性分享文案复制、改备注、重设密码、启停、删除与查看最近登录时间/IP。
+- **流量统计（`server/auth/traffic.mjs`）**：按应用层请求与响应正文字节统计今日/本月/累计（北京时间换日/换月），不计第三方直连媒体、浏览器缓存、HTTP 头与 TLS 开销。
 
-一键检查上游是否有新提交（使用工作区统一 SSH 别名 `github-codex`）：
+### 3.2 适配器一览（`server/channels/adapters/`）
+- `static-json`：静态 JSON 二维/对象数组索引（如 `tangxin`）。
+- `paginated-api`：标准分页 JSON API。
+- `maccms-api`：MacCMS 分页源（如 `md91`、`dnz`、`jkun`、`taohua`），支持 `defaultCategory` 与 `cacheRows`。
+- `chengguo-api`：AES-128-CBC 签名通信、动态分类、加密封面转明文、`H.264 / HEVC` 双线路与 503 重试；支持 `prefer=auto-h265`。
+- `youzi`：访客会话 Cookie 仅保留在服务端内存。
+- `yeguo`：校验 `/opt/huangguo-plugins/yeguo-1.0.0.mjs` 的 SHA-256，只暴露可播分集。
+- `hkdoll`：37 个厂牌分类、搜索、分页、双层 XOR 播放地址解密、男同过滤；封面走代理补齐 `Referer`，播放流默认直连（`preferProxy: false`）；通过 `rememberMediaHost` / `isIssuedMediaHost`（2h TTL）为直连 403/失败场景提供安全回退代理（仅限点播签发域名，未签发域名仍 `403`）。
+- `aggregate`：跨源聚合去重、多线路合并、失败自动换源。
+- `curated`：只读 `curatedStore` 中已完成去重/测活/`>=720P` 的精选条目，不执行实时爬站；播放经由 `quality.mjs` 透传底层真实 `proxyChannelId` 与 `preferProxy`。
 
+### 3.3 播放提速、体验与安全防护
+- **TS/MP4 分片真流式转发**：`manager.mjs` 提供 `proxyMediaStream()`，`server/index.mjs` 对二进制分片直接 `Readable.fromWeb().pipe(res)` 并透传 `Range`、`Content-Length`、`Content-Range`、`X-Accel-Buffering: no`，客户端断开立即 `destroy()` 上游流；Caddy 对 `/api/custom/*/proxy` 与 `/media` 配置 `flush_interval -1`（见 `deploy/Caddyfile`）。
+- **复合频道代理保护**：`curated` 与 `aggregate` 禁止直接走自身 `/proxy`，所有代理必须经由各自底层真实频道的域名白名单与 `Referer`；`allowPublicProbe: true` 仅对服务端内部只读探测（`raw=true`）放行公网 HTTPS。
+- **`hls.js` 缓冲与重试调优**：`play.html` 与 `channel-play.html` 均配置 `maxBufferLength: 60`、`maxMaxBufferLength: 120`、`maxBufferHole: 0.8`、分片重试 4 次 / 清单重试 3 次。
+- **默认优先 H.265 (HEVC)**：`play.html`（黄果主站）与 `channel-play.html`（橙果短剧）自动检测 `canPlayHevc()`，支持则优先起播 H.265，解码失败自动无缝回退 H.264。
+- **点击封面新标签页打开**：`app.js` 的 `openPlayWindow(url)` 使用原生 `<a target="_blank" rel="noopener noreferrer">`（避开 `window.open(..., 'noopener')` 返回 `null` 误跳转老窗口的问题），全站视频卡片与首页 Hero 按钮均只在新标签页播放，老窗口原地不动；专题卡保持当前页跳转。
+- **内容过滤（`server/channels/contentFilter.mjs`）**：精确拦截男同 / BL 标签与关键词（负向前瞻避免误杀「男同事」「男同学」「男同桌」「BLG」等）。
+- **PyAV 画质探测（`probe.mjs` / `frame.py` / `frame_preview.py`）**：列表直出不阻塞；点播异步采样 50%/80% 分片计算短边分辨率、吞吐率（kbps）及 256 位 dHash 归组；精选扫描调用 `frame_preview.py` 一次性测活、校验 `>=720P` 并输出 35%/65% 两帧 480px JPEG。
+
+---
+
+## 4. 真人精选（`curated`）、快筛工作台与本机视觉打分
+
+### 4.1 候选范围与首轮基线（2026-12-28）
+- **候选源隔离**：仅扫描 6 个底层真人源（`hkdoll`、`tangxin`、`md91`、`dnz`、`jkun`、`taohua`），严格排除 AI 短剧源（黄果/橙果/柚子/野果）及聚合频道（麻豆/精东/天美/蜜桃），并自动过滤 AI/动漫/3D/男同。
+- **首轮扫描结果**：处理 1500 条 → 入库 **1289 部**（1080P **330 部**、720P **959 部**，100% 截取 2 张正片真实帧），踢除死链 87、低清 `<720P` 94、跨源去重合并 30。
+- **首轮本机 RX 7900 XTX 视觉打分结果**（`Huihui-Qwen3-VL-8B-Instruct-abliterated-Q4_K_M` + `mmproj-F16`，总耗时 585.5s，均速 0.45s/部，0 拒答/0 报错）：
+  - **S 级（颜值露脸清晰）**：232 部（含 1080P 44 部）
+  - **A 级（身材佳清晰）**：546 部（含 1080P 151 部）
+  - **B 级（高清保留）**：414 部
+  - **自动淘汰（rejected）**：97 部
+  - **待审（pending）**：0 部
+- **厂牌别名归一化**：`麻豆传媒映画` → `麻豆传媒`、`蜜桃影像传媒` → `蜜桃传媒`、`星空无限传媒` → `星空无限`、`天美影视` → `天美传媒`、`91制片` → `91制片厂`、`玩偶姐姐` → `HongkongDoll`。
+
+### 4.2 键盘快筛工作台（`/curate.html`）
+- 支持按状态（待审核/S/A/B/已淘汰/全部）、来源、分辨率（`>=720P` / 仅 `1080P`）、关键词筛选，展示三图并排 `[封面 | 正片 35% | 正片 65%]` 与 AI 分值徽章。
+- 快捷键：`1/S` 颜值露脸(S) · `2/A` 身材佳(A) · `3/B` 高清(B) · `4/D/Backspace` 淘汰 · `P` 置顶 · `W` 演员加权 · `X` 拉黑演员 · `Z` 撤销 · `J/K` 上下切换。
+- 后台扫描控制台默认并发 `2`，每 10 条原子断点续存，不阻塞正常观影。
+
+### 4.3 后续增量本机视觉打分（4 步实操）
+Windows 本机 `.local-vision/`（已在 `.gitignore` 中排除）已保留便携 `llama-server.exe`（Vulkan）与 `Qwen3-VL-8B-Instruct-abliterated` 权重：
+1. **启动本机推理服务**：
+   ```powershell
+   .local-vision\bin\llama-server.exe `
+     -m .local-vision\models\Huihui-Qwen3-VL-8B-Instruct-abliterated-Q4_K_M.gguf `
+     --mmproj .local-vision\models\mmproj-F16.gguf `
+     -ngl 99 -fa on -c 16384 -np 4 --host 127.0.0.1 --port 11435
+   ```
+2. **签发短期同步令牌**：打开 `https://hg.tiantianebmy.top/curate.html`，点击「生成本机打分令牌」（2 小时有效，仅存 SHA-256 哈希，且仅能访问 `/api/admin/curated/*`）。
+3. **运行增量打分**（自动跳过已人工标定条目，每 20 部实时同步回 `hg`）：
+   ```powershell
+   node scripts/curate-vision.mjs `
+     --site https://hg.tiantianebmy.top `
+     --token <临时令牌> `
+     --api http://127.0.0.1:11435/v1 `
+     --model qwen3-vl --all --concurrency 4 --batch 20 --skip-cover `
+     --checkpoint .local-vision\progress.json
+   ```
+4. **安全收尾**：关闭 `llama-server.exe` 释放 RX 7900 XTX 显存，并在 `/curate.html` 点击「吊销令牌」。
+
+---
+
+## 5. 测试、发布与回滚流程
+
+### 5.1 全量回归测试（12 套）
 ```powershell
-git ls-remote git@github-codex:DRDRDRRDDRDR/huangguo-web.git HEAD
-git ls-remote git@github-codex:simple0907/xinhuangguo-web.git HEAD
+$tests = @(
+  'test-hkdoll.mjs','test-curated.mjs','test-auth-admin.mjs','test-traffic.mjs',
+  'test-quality.mjs','test-custom-channels.mjs','test-maccms.mjs','test-chengguo.mjs',
+  'test-content-filter.mjs','test-youzi.mjs','test-yeguo.mjs','test-channel-feed.mjs'
+)
+foreach ($t in $tests) { node "scripts/$t"; if ($LASTEXITCODE -ne 0) { exit 1 } }
 ```
 
-### MacCMS 分页频道
-
-在 CUSTOM_CHANNELS_FILE 的 channels 数组中添加如下配置，替换示例域名。媒体白名单应包含封面、播放清单、分片和密钥实际使用的域名。代理会逐跳检查重定向。不要将生产配置提交到 Git。
-
-```json
-{"id":"demo-mac","name":"示例","adapter":"maccms-api","apiUrl":"https://example.org/api.php/provide/vod/","allowedMediaHosts":["cdn.example.org"],"proxyMedia":true,"proxyCover":true,"cacheTtlSec":120}
+### 5.2 标准部署到 `hg`（SSH MCP 命令必须 100% 纯 ASCII）
+```bash
+cd /opt/huangguo-web && sudo git pull --ff-only origin main && sudo systemctl restart huangguo-web && systemctl is-active huangguo-web
+```
+修改 Caddyfile 后先校验再重载：
+```bash
+sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
 ```
 
-默认读取上游 class 分类，也可设置 categories 数组（id、name）。列表按上游页长分页，搜索使用 wd，分类使用 t，详情使用 ids。多线路按原顺序分组显示在线性选集列表中，集名前显示线路名。健康检查仅验证列表。上线后还需抽测播放清单与实际分片。
+### 5.3 关键备份与回滚
+- 频道配置备份：`/etc/huangguo-channels.json.bak.20261228`
+- Caddy 配置备份：`/etc/caddy/Caddyfile.bak.20261228`
+- 回滚：恢复对应备份文件 → `sudo systemctl reload caddy` / `sudo systemctl restart huangguo-web`；代码回滚则在 `/opt/huangguo-web` 切回上一个稳定提交并重启服务。
 
-回归测试运行 `node scripts/test-auth-admin.mjs`、`node scripts/test-maccms.mjs`、`node scripts/test-custom-channels.mjs`、`node scripts/test-chengguo.mjs` 和 `node scripts/test-content-filter.mjs`。
+### 5.4 健康检查与拨测
+- 服务端频道健康检查接口：`/api/custom/health`（需已登录会话）。
+- 主站拨测脚本：`node scripts/health-check.mjs`（每日 `.github/workflows/health-check.yml` 定时运行）。
+- 查看服务状态与日志：`sudo systemctl status huangguo-web caddy --no-pager`、`sudo journalctl -u huangguo-web -n 50 --no-pager`。
 
-### 多用户账户管理后台（`/admin.html`）
+---
 
-- 「刷新流量」读取每个账户的今日、本月及累计用量，按北京时间换日、换月。自启用起按应用层请求与响应正文字节累加（含登录成功、静态资源、API、代理媒体）。不计第三方直连、浏览器本地缓存命中、HTTP 头和 TLS 等开销。反代压缩或播放中断时与实际网络流量会有差异。
-- 单进程每 5 秒及正常退出时原子保存至 `AUTH_USERS_FILE` 同目录的 `traffic.json`，可用 `AUTH_TRAFFIC_FILE` 指定独立文件。删除账号会删除其统计。存储异常时页面提示，若读取失败先检查文件权限与备份，恢复后重启。回归测试运行 `node scripts/test-traffic.mjs`。
+## 6. 本机访问分流备注（Windows 便携版 Clash Verge）
 
-- 仅管理员（`AUTH_USER` / `AUTH_PASS`）登录后在导航栏可见「账户管理」入口；普通朋友账号完全看不到入口，直访 `/admin.html` 或 `/api/admin/*` 一律返回 `403`。
-- 功能：新建账户（支持一键生成 12 位强密码）、一次性分享文案复制（访问地址/账号/密码）、修改备注、重设密码、启用/禁用、删除，并记录最近登录时间与 IP。
-- 安全与会话：密码使用 Node 原生 `scrypt` + 随机盐哈希存储于 `AUTH_USERS_FILE`（生产默认 `/var/lib/huangguo-web/users.json`，权限 `0600`，绝不入 Git）；所有朋友账号同样享 400 天滑动续期永久登录；执行禁用、删除或重设密码后递增 `tokenVersion`，旧设备立即被踢下线。
+- `hg` 服务器位于 AWS 新加坡，服务端本身**不走任何代理**。
+- 本机当前运行的便携版 Clash Verge（目录：`I:\onedrive\设计猫\入口\Clash.Verge旧\.config\io.github.clash-verge-rev.clash-verge-rev`）已配置仅将 `DOMAIN,hg.tiantianebmy.top` 指向香港节点，其余流量规则与节点选择完全未动：
+  - 持久化扩展脚本：`profiles\sgTsXp59RBRI.js`（自动匹配香港节点创建 `🇭🇰HG专用香港` url-test 组，订阅更新不丢失；如需省流量改走新加坡 1 倍节点，可将正则改为新加坡并重载）；
+  - 运行时配置文件：`clash-verge.yaml`；
+  - 备份文件：`profiles\sgTsXp59RBRI.js.bak.20261228`、`clash-verge.yaml.bak.20261228`。
+- 实测经代理访问 `https://hg.tiantianebmy.top/login` 的 TTFB 从 `2.57s` 降至 `0.34s`（提升约 7.5 倍）。
 
-### 内容过滤（黄果短剧 & 橙果短剧）
+---
 
-- 已接入精确、防误杀的男同 / BL 内容自动过滤，对当前与未来新增内容均实时生效：
-  - **后端共享模块**：`server/channels/contentFilter.mjs`（接入 `server/channels/adapters/chengguo.mjs`，覆盖分类、推荐、最新、搜索、相关推荐与详情直访；支持环境变量 `BLOCKED_CONTENT_KEYWORDS` 动态追加屏蔽词）。
-  - **黄果短剧**：前端 `config.js`（`blockedTags`、`blockedKeywords`）+ `app.js` 主通路过滤，后端 `worker/index.js` 兜底通路同步过滤。
-  - **防误杀策略**：使用负向前瞻 `/男同(?!事|学|桌|胞)/i` 等规则，避免误杀包含「男同事」「男同学」「男同桌」「BLG」「直男医生」「双男（异性恋）」等正常剧集。
+## 7. 上游社区跟踪与短剧源调研归档
 
-### 橙果短剧适配器（`chengguo-api`）
+| 仓库 | 用途 | 最近核对 HEAD |
+|---|---|---|
+| `DRDRDRRDDRDR/huangguo-web` | 原作者上游 | `c00e83d` |
+| `simple0907/xinhuangguo-web` | 社区实现参考 | `d398845` |
+| `poisonhs/HGhub-Plugin` | 插件源主参考 | `765c58a` |
+| `junjuntian/HGhub-Plugin` | 个人 Fork（落后于 `poisonhs`） | `1ce7ce2` |
+| `CoderL98/hghub-plugins` | 18+ 插件参考（含 `hkdoll` / `madou`） | `3736921` |
 
-- 适配器文件：`server/channels/adapters/chengguo.mjs`（零外部依赖，使用 Node 原生 `node:crypto` + `fetch`）。
-- 能力：AES-128-CBC 加解密与签名校验、`/api/v1/home` 动态分类读取（排除上游已返回 422 的下线分类）、首页推荐与最新上架、关键词搜索与 `dramas_has_more` 分页、加密封面自动转明文图床域名、剧集详情与相关推荐、`H.264 / HEVC (H.265)` 双线路切换与 503 重试、LRU 缓存与健康检查。
-- 安全要求：强制 `apiUrl` 为 HTTPS 且必须配置非空 `allowedMediaHosts`；默认 `proxyCover: true`、`proxyMedia: false`（播放流直连，失败自动回退代理并逐跳校验重定向防 SSRF）。
-- 示例配置见 `deploy/channels.example.json`（`demo-chengguo`）。
-
-### 当前生产频道顺序（VPS `hg` `/etc/huangguo-channels.json`）
-
-2026-12-27 调整：新增「橙果短剧（`chengguo`）」；移除低清晰度资源「FH资源（`fh`）」与「LB资源（`lb`）」；所有 `aggregate` 聚合频道显式限定 `sources: ["md91", "zy155", "tangxin"]`（不再调用 `fh`/`lb`）。`server/channels/manager.mjs` 会严格按配置数组原始顺序返回频道，当前顺序为：
-
-1. 糖心 Vlog（`tangxin`）
-2. 橙果短剧（`chengguo`）
-3. 91MD（`md91`）
-4. 155资源（`zy155`）
-5. 麻豆传媒（`madou`）
-6. 精东影业（`jingdong`）
-7. 天美传媒（`tianmei`）
-8. 蜜桃传媒（`mitao`）
-
-### 列表直出与跨源选片
-
-- hg 的 systemd 覆盖配置设置 HG_AV_LIB（只读 Python PyAV 19.1.0 安装目录）和 HG_QUALITY_CACHE（www-data 可写的独立 JSON 文件）。启用前在服务用户下验证 python3 可导入 av。服务器取样仅通过已配置白名单，主站媒体域名使用 HG_PRIMARY_HOSTS 逗号分隔。生产频道清单单独放在 /etc/huangguo-channels.json。
-- 首页和频道不设分辨率下限，整页直接显示。列表只读已缓存的画面分组，旧版 /api/custom/quality 仅返回空标记。点播后异步采样，不等待检测，不阻止未知画质或低清播放。缓存 12 小时，最多 12000 条。
-- 探测 HLS 时选择高分辨率变体，按时长的 50% 和 80% 取分片，解码首帧比较短边。缓存两张 256 位差值哈希、片长及 hg 获取分片的平均吞吐率。时长相差不超过 1.5 秒、两点哈希距离各不超过 16 且画面有变化时归组。相同列表去重，各来源仍可独立浏览，点播优先选择已测同片中短边更高、同分辨率吞吐率更高的线路。不同剪辑、片头或水印有可能影响识别，分片码率和延迟会变化。
-- aggregate 的 verifyContent=true 保留候选到实际检测后再折叠，配置 sources 控制检索范围。MacCMS 的 defaultCategory 用于推荐页，cacheRows 复用详情列表。youzi 使用访客会话，Cookie 只在内存保留。official-link 仅打开外部官网，不参与代理、聚合和画质筛选。
-- 运行 node scripts/test-quality.mjs 和 scripts 下其他 test-*.mjs。回滚时一并恢复频道文件、移除本次新增的 systemd 覆盖文件并 daemon-reload，恢复对应代码后重启服务。
-
-- 野果使用独立安装的 poisonhs/HGhub-Plugin plugins/yeguo.source.js（Git blob 91da12a064511e93ecc1c8b9a6f75b329703b9c2），保留 LF，安装到 /opt/huangguo-plugins/yeguo-1.0.0.mjs，root 所有、0644。适配器校验 SHA-256，只展示插件允许播放的分集。不要自动下载执行未审核的新版本。生产配置移除 jinying、huya、zy155 及其聚合引用。
-
-### 玩偶聚合（`hkdoll`）、真人精选（`curated`）与键盘快筛工作台（`/curate.html`）
-
-  - 播放流默认走浏览器直连（`preferProxy: false`），并支持动态签发域名短期白名单（`rememberMediaHost` / `isIssuedMediaHost`），当直连被 403 或失败时自动回退经 `hg` 流式代理转发；
-  - `/api/custom/:id/proxy` 已升级为 TS/MP4 二进制分片真流式转发（`proxyMediaStream` + `X-Accel-Buffering: no` + Caddy `flush_interval -1`），支持 `Range` 透传与客户端断连即毁；
-  - `play.html` 与 `channel-play.html` 已调优 `hls.js` 预缓冲窗口（60s/120s）与重试策略，支持 HEVC 的浏览器默认优先 H.265 播放（失败自动无缝回退 H.264）。
-- **导航分组折叠（`navGroup: "more"`）**：在 `/etc/huangguo-channels.json` 中标记 `"navGroup": "more"` 的频道会自动折叠进一级导航「更多来源 ▾」下拉菜单，黄果首页/排行榜/专题稳居最前，重复底层源（`md91`、`dnz`、`jkun`、`taohua`）保留完整访问能力而不占一级导航宽度。
-- **真人精选仓库与频道**（`server/channels/curatedStore.mjs`、`server/channels/adapters/curated.mjs`）：
-  - 仅扫描真人底层源（`hkdoll`、`tangxin`、`md91`、`dnz`、`jkun`、`taohua`），自动过滤 AI 短剧/动漫/3D/男同内容；
-  - 使用 `server/channels/frame_preview.py`（PyAV MJPEG）一次性测活、校验正片真实短边 `>= 720P` 并抽取正片 `35%` 与 `65%` 两帧缩略图至 `HG_CURATED_FRAMES_DIR`（默认 `/var/lib/huangguo-web/curated-frames`），数据持久化至 `HG_CURATED_FILE`（默认 `/var/lib/huangguo-web/curated.json`）；
-  - 按标准番号 + 归一化标题 + PyAV 画面指纹去重并合并多线路，点播优先选择存活且分辨率最高/速度最快的线路；
-  - 严格按 `置顶 > S级(颜值露脸清晰) > A级(身材好清晰) > B级 > 待审` 排序。
-- **管理员键盘快筛工作台**（`/curate.html`，仅 `role === 'admin'` 可访问，普通账号 `403`）：
-  - 三图并排展示 `[封面 | 正片 35% | 正片 65%]`，支持单手快捷键：`1/S`（颜值露脸）、`2/A`（身材佳）、`3/B`（高清）、`4/D/Backspace`（淘汰拉黑）、`P`（置顶）、`W`（演员加权）、`X`（演员拉黑）、`Z`（撤销）、`J/K`（切换焦点）；
-  - 内置低并发（`concurrency=2`）后台扫描控制台，每 10 条原子断点续存，不阻塞正常观影。
-- **可选本机视觉打分脚本**（`scripts/curate-vision.mjs`）：预留给 Windows 本机（如 RX 7900 XTX）运行 Ollama / LM Studio OpenAI 兼容视觉模型后批量 `POST /api/admin/curated/import` 导入 `visionScore`（默认不覆盖人工标定项）。
-- **新增回归测试**：`node scripts/test-hkdoll.mjs`、`node scripts/test-curated.mjs`。
+**2026-12-28 候选短剧源实测归档（避免重复踩坑）**：
+- `cg91`（91吃瓜 `dydj`）：不建议，与现有 5 源核心剧名重复率高达 **71.7%**，且 4 条样本 3 条为 **480P**。
+- `hlws`（51黑料）：不可用，分类页触发 JS Cookie 门禁（`hlch=...`），不绕过反爬。
+- `lovebox`（18PORNY）：不建议，表面重复低（6.3%），但前 2 页仅约 7 部多集短剧，其余混入单集 AV 且含 **270P** 低清。
+- `av321`（321AV）：定位不符，100% 日本 AV 番号长片，不含短剧（720P，`/enter` 入口）。
+- `hl365`（黑料不打烊 `swdj`）/ `heiliao`（黑料网 `ysdj`）：可选备选（同属 `pic.biacea.cn` + `op.orwebn.cn` 生态，720P，但为「2–3 集拼一篇」非标准剧集形态，重复率分别 40.0% / 50.9%；`hl365` 需过滤固定 2 秒广告流 `op.orwebn.cn/videos5/8336b0b0b849e19984729790e6d2a7a0/...`）。
+- `hkdoll`（`hongkongdollvideo.com`）：**已接入为「玩偶聚合」**（37 厂牌、1080P/720P、XOR 双层解密）。

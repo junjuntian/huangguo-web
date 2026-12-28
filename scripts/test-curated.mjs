@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import {
   createCuratedStore,
   extractVideoIdentity,
+  normalizeStudioName,
   isNonRealOrBlocked,
   computeRuleScore,
   effectiveScore
@@ -20,9 +21,12 @@ const curatedFile = path.join(tmpDir, 'curated.json');
 const framesDir = path.join(tmpDir, 'frames');
 
 try {
-  // 1. 番号识别与非真人/男同过滤
+  // 1. 番号识别、厂牌归一化与非真人/男同过滤
   assert.equal(extractVideoIdentity('MDX-0123 性感在线女荷官').code, 'MDX0123');
   assert.equal(extractVideoIdentity('HSODA_062 温泉旅馆').code, 'HSODA062');
+  assert.equal(normalizeStudioName('麻豆传媒映画', '任意标题'), '麻豆传媒');
+  assert.equal(normalizeStudioName('蜜桃影像传媒', '任意标题'), '蜜桃传媒');
+  assert.equal(normalizeStudioName('玩偶聚合', 'MDX-0123 女荷官'), '麻豆传媒');
   assert.equal(isNonRealOrBlocked('AI短剧《神瞳觉醒》'), true);
   assert.equal(isNonRealOrBlocked('男同体育生'), true);
   assert.equal(isNonRealOrBlocked('极品高颜值露脸模特 1080P'), false);
@@ -96,22 +100,52 @@ try {
   store.updateActorRule({ actor: '仙儿嫒', action: 'clear' });
   assert.ok(store.listPublic({ category: 'all' }).items.some((x) => x.id === r1.item.id));
 
-  // 视觉打分导入不覆盖已人工标定条目，但可更新待审条目
+  // 视觉打分导入不覆盖已人工标定条目，但可自动给待审条目分 S/A/B/rejected
   const pendingItem = store.upsertProbedItem({
     channelId: 'hkdoll',
     channelName: '玩偶聚合',
     itemId: 'v4',
-    title: '待审新片',
+    title: '待审S级',
     pixels: 1080,
+    durationSec: 800
+  }).item;
+  const pendingA = store.upsertProbedItem({
+    channelId: 'hkdoll',
+    channelName: '玩偶聚合',
+    itemId: 'v5',
+    title: '待审A级',
+    pixels: 720,
+    durationSec: 800
+  }).item;
+  const pendingB = store.upsertProbedItem({
+    channelId: 'hkdoll',
+    channelName: '玩偶聚合',
+    itemId: 'v6',
+    title: '待审B级',
+    pixels: 720,
+    durationSec: 800
+  }).item;
+  const pendingRej = store.upsertProbedItem({
+    channelId: 'hkdoll',
+    channelName: '玩偶聚合',
+    itemId: 'v7',
+    title: '待审淘汰',
+    pixels: 720,
     durationSec: 800
   }).item;
   const imp = store.importVisionScores([
     { id: r1.item.id, faceVisible: false, faceScore: 2, bodyScore: 2, sharpnessScore: 5 },
-    { id: pendingItem.id, faceVisible: true, faceScore: 9, bodyScore: 8, sharpnessScore: 9, model: 'test' }
+    { id: pendingItem.id, isRealPerson: true, faceVisible: true, faceScore: 9, bodyScore: 8, sharpnessScore: 9, model: 'test' },
+    { id: pendingA.id, isRealPerson: true, faceVisible: false, faceScore: 3, bodyScore: 8, sharpnessScore: 7, model: 'test' },
+    { id: pendingB.id, isRealPerson: true, faceVisible: true, faceScore: 6, bodyScore: 6, sharpnessScore: 6, model: 'test' },
+    { id: pendingRej.id, isRealPerson: true, faceVisible: false, faceScore: 2, bodyScore: 4, sharpnessScore: 5, model: 'test' }
   ]);
-  assert.equal(imp.updated, 1);
+  assert.equal(imp.updated, 4);
   assert.equal(imp.skipped, 1);
   assert.equal(store.findById(pendingItem.id).tier, 'S');
+  assert.equal(store.findById(pendingA.id).tier, 'A');
+  assert.equal(store.findById(pendingB.id).tier, 'B');
+  assert.equal(store.findById(pendingRej.id).tier, 'rejected');
   assert.ok(effectiveScore(store.findById(pendingItem.id)) > effectiveScore(bodyItem));
 
   // 4. 管理器 navGroup 与 allowPublicProbe（raw=true 放行公网，raw=false 严格白名单）
@@ -193,6 +227,17 @@ try {
     assert.equal((await fetch(`${base}/curate.html`, { headers: { Cookie: friendCookie } })).status, 403);
     assert.equal((await fetch(`${base}/api/admin/curated/list`, { headers: { Cookie: friendCookie } })).status, 403);
     assert.equal((await fetch(`${base}/api/admin/curated/frame/../../etc/passwd`, { headers: { Cookie: adminCookie } })).status, 404);
+
+    // 短期 X-Curate-Token 权限范围与吊销测试
+    const tokRes = await fetch(`${base}/api/admin/curated/sync-token`, { method: 'POST', headers: { Cookie: adminCookie } });
+    assert.equal(tokRes.status, 200);
+    const { token } = await tokRes.json();
+    assert.ok(token && token.length === 64);
+    assert.equal((await fetch(`${base}/api/admin/curated/list`, { headers: { 'X-Curate-Token': token } })).status, 200);
+    assert.equal((await fetch(`${base}/api/admin/users`, { headers: { 'X-Curate-Token': token } })).status, 401);
+    assert.equal((await fetch(`${base}/api/admin/curated/sync-token`, { method: 'POST', headers: { 'X-Curate-Token': token } })).status, 401);
+    assert.equal((await fetch(`${base}/api/admin/curated/sync-token`, { method: 'DELETE', headers: { Cookie: adminCookie } })).status, 200);
+    assert.equal((await fetch(`${base}/api/admin/curated/list`, { headers: { 'X-Curate-Token': token } })).status, 401);
   } finally {
     serverProc.kill();
   }

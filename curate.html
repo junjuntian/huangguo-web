@@ -83,6 +83,7 @@
       </div>
       <div class="nf-sec-actions">
         <a class="btn-ghost" href="channels.html?ch=curated">查看精选频道 ↗</a>
+        <button class="cur-btn" type="button" id="btn-sync-token">生成本机打分令牌</button>
         <button class="cur-btn" type="button" id="btn-undo" disabled>↩ 撤销 (Z)</button>
       </div>
     </div>
@@ -102,6 +103,15 @@
     <div class="cur-filters">
       <div class="chips" id="filter-tabs"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="filter-source">
+          <option value="">全部来源</option>
+          <option value="hkdoll">玩偶聚合</option>
+          <option value="tangxin">糖心 Vlog</option>
+          <option value="md91">91MD</option>
+          <option value="dnz">大奶子资源</option>
+          <option value="jkun">JKun资源</option>
+          <option value="taohua">桃花资源</option>
+        </select>
         <select id="filter-res">
           <option value="0">全部分辨率 (≥720P)</option>
           <option value="1080">仅看 1080P 超清</option>
@@ -109,6 +119,17 @@
         <input id="filter-q" type="search" placeholder="搜标题/演员/厂牌…">
         <button class="cur-btn" type="button" id="btn-refresh">刷新</button>
       </div>
+    </div>
+
+    <div id="token-box" class="cur-top" hidden style="border-color:rgba(229,9,20,.5)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <strong style="font-size:13.5px">本机 RX 7900 XTX 视觉打分同步令牌（2 小时有效，仅限精选接口）</strong>
+        <div style="display:flex;gap:6px">
+          <button class="cur-btn del" type="button" id="btn-token-revoke">吊销令牌</button>
+          <button class="cur-btn" type="button" id="btn-token-close">关闭</button>
+        </div>
+      </div>
+      <pre id="token-cmd" style="background:#111;padding:10px 12px;border-radius:6px;font:12px/1.6 monospace;color:#f3f3f3;white-space:pre-wrap;word-break:break-all"></pre>
     </div>
 
     <div class="cur-hotkeys">
@@ -129,7 +150,7 @@
 <script src="app.js?v=20261228a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
-const S = { filter: 'pending', minPixels: 0, q: '', page: 1, pages: 1, items: [], focus: 0, undo: [], timer: null };
+const S = { filter: 'pending', source: '', minPixels: 0, q: '', page: 1, pages: 1, items: [], focus: 0, undo: [], timer: null };
 const FILTERS = [
   { v: 'pending', n: '待审核' },
   { v: 'S', n: 'S级 · 颜值露脸' },
@@ -232,6 +253,7 @@ function renderList() {
           + `<div class="cur-meta">${pinTag}${tierTag}`
             + `<span class="cur-tag hd">${it.pixels || 0}P</span>`
             + `<span class="cur-tag">规则分 ${it.ruleScore || 0}</span>`
+            + (it.visionScore ? `<span class="cur-tag hd">AI: 颜${it.visionScore.faceScore} · 身${it.visionScore.bodyScore} · 清${it.visionScore.sharpnessScore} · ${it.visionScore.faceVisible ? '露脸' : '未露脸'}</span>` : '')
             + (it.studio ? `<span class="cur-tag">${esc(it.studio)}</span>` : '')
             + (it.actor ? `<span class="cur-tag">演员: ${esc(it.actor)}</span>` : '')
             + (it.duration ? `<span class="cur-tag">${esc(it.duration)}</span>` : '')
@@ -362,6 +384,7 @@ async function undoLast() {
 async function loadList() {
   const qs = new URLSearchParams({
     filter: S.filter,
+    source: S.source,
     minPixels: String(S.minPixels),
     q: S.q,
     page: String(S.page),
@@ -423,7 +446,20 @@ document.addEventListener('keydown', (e) => {
 $('#img-modal').onclick = () => { $('#img-modal').hidden = true; };
 $('#btn-undo').onclick = undoLast;
 $('#btn-refresh').onclick = () => { S.page = 1; loadList(); };
+$('#filter-source').onchange = (e) => { S.source = e.target.value; S.page = 1; loadList(); };
 $('#filter-res').onchange = (e) => { S.minPixels = Number(e.target.value) || 0; S.page = 1; loadList(); };
+$('#btn-sync-token').onclick = async () => {
+  const r = await fetch('/api/admin/curated/sync-token', { method: 'POST' });
+  if (!r.ok) return;
+  const d = await r.json();
+  $('#token-cmd').textContent = `node scripts/curate-vision.mjs --site ${location.origin} --token ${d.token} --api http://127.0.0.1:11435/v1 --model qwen3-vl --all --concurrency 4 --skip-cover`;
+  $('#token-box').hidden = false;
+};
+$('#btn-token-revoke').onclick = async () => {
+  await fetch('/api/admin/curated/sync-token', { method: 'DELETE' });
+  $('#token-cmd').textContent = '已吊销令牌。';
+};
+$('#btn-token-close').onclick = () => { $('#token-box').hidden = true; };
 $('#filter-q').onchange = (e) => { S.q = e.target.value.trim(); S.page = 1; loadList(); };
 $('#btn-scan-start').onclick = async () => {
   const targetCount = Number($('#scan-target').value) || 1500;

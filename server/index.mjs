@@ -26,6 +26,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const AUTH_USERS_FILE = (process.env.AUTH_USERS_FILE || '/var/lib/huangguo-web/users.json').trim();
 const CURATED_FILE = (process.env.HG_CURATED_FILE || path.join(path.dirname(AUTH_USERS_FILE), 'curated.json')).trim();
 const CURATED_FRAMES_DIR = (process.env.HG_CURATED_FRAMES_DIR || path.join(path.dirname(CURATED_FILE), 'curated-frames')).trim();
+const CURATE_SYNC_TOKEN_FILE = path.join(path.dirname(CURATED_FILE), 'curate-sync-token.json');
 const curatedStore = createCuratedStore({ filePath: CURATED_FILE, framesDir: CURATED_FRAMES_DIR });
 const channelManager = createChannelManager(process.env, { curatedStore });
 const mainChannel = {
@@ -241,6 +242,23 @@ function isAuthed(req) {
   return !!getSession(req);
 }
 
+function hashToken(raw) {
+  return crypto.createHash('sha256').update(String(raw || '')).digest('hex');
+}
+
+function verifyCurateSyncToken(req) {
+  const token = String(req.headers['x-curate-token'] || '').trim();
+  if (!token || token.length < 32) return false;
+  try {
+    if (!fs.existsSync(CURATE_SYNC_TOKEN_FILE)) return false;
+    const rec = JSON.parse(fs.readFileSync(CURATE_SYNC_TOKEN_FILE, 'utf8'));
+    if (!rec || !rec.tokenHash || Number(rec.expiresAt || 0) <= Date.now()) return false;
+    return safeEqual(hashToken(token), String(rec.tokenHash));
+  } catch {
+    return false;
+  }
+}
+
 function isSecureRequest(req) {
   const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
   return proto === 'https';
@@ -294,14 +312,19 @@ function rewriteCustomCover(ch, item, origin) {
   return { ...item, cover: `${origin}/api/custom/${encodeURIComponent(coverCh.id)}/proxy?url=${encodeURIComponent(item.cover)}` };
 }
 
-async function handleAdminApi(req, res, reqUrl, session) {
-  const extra = AUTH_ENABLED ? { 'Set-Cookie': buildSessionCookieHeader(req, session) } : {};
-  if (!session || session.role !== 'admin') {
+async function handleAdminApi(req, res, reqUrl, session, curateSyncOnly = false) {
+  const extra = (!curateSyncOnly && AUTH_ENABLED) ? { 'Set-Cookie': buildSessionCookieHeader(req, session) } : {};
+  const sub = reqUrl.pathname.slice('/api/admin'.length) || '/';
+  if (curateSyncOnly) {
+    if (!sub.startsWith('/curated/') || sub === '/curated/sync-token') {
+      writeJson(res, 403, { error: '同步令牌仅允许访问精选打分接口' });
+      return;
+    }
+  } else if (!session || session.role !== 'admin') {
     writeJson(res, 403, { error: '无权限访问账户管理接口' }, extra);
     return;
   }
 
-  const sub = reqUrl.pathname.slice('/api/admin'.length) || '/';
   try {
     if (sub === '/users' && req.method === 'GET') {
       writeJson(res, 200, {
@@ -349,7 +372,26 @@ async function handleAdminApi(req, res, reqUrl, session) {
       return;
     }
 
-    // 真人精选管理与快筛接口（仅 admin）
+    if (sub === '/curated/sync-token' && req.method === 'POST') {
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiresAt = Date.now() + 2 * 3600 * 1000;
+      fs.mkdirSync(path.dirname(CURATE_SYNC_TOKEN_FILE), { recursive: true });
+      fs.writeFileSync(CURATE_SYNC_TOKEN_FILE, JSON.stringify({
+        tokenHash: hashToken(token),
+        createdAt: new Date().toISOString(),
+        expiresAt
+      }), { mode: 0o600 });
+      writeJson(res, 200, { token, expiresAt }, extra);
+      return;
+    }
+
+    if (sub === '/curated/sync-token' && req.method === 'DELETE') {
+      try { if (fs.existsSync(CURATE_SYNC_TOKEN_FILE)) fs.unlinkSync(CURATE_SYNC_TOKEN_FILE); } catch {}
+      writeJson(res, 200, { ok: true }, extra);
+      return;
+    }
+
+    // 真人精选管理与快筛接口（仅 admin 或有效短期 X-Curate-Token）
     if (sub === '/curated/list' && req.method === 'GET') {
       const filter = reqUrl.searchParams.get('filter') || 'pending';
       const source = reqUrl.searchParams.get('source') || '';
@@ -615,6 +657,11 @@ const server = http.createServer(async (req, res) => {
 
     // 2. 全局鉴权拦截：未登录不暴露任何 HTML/JS/CSS/API 信息
     const session = getSession(req);
+    const isCurateSyncPath = pathname.startsWith('/api/admin/curated/') && pathname !== '/api/admin/curated/sync-token';
+    if (!session && isCurateSyncPath && verifyCurateSyncToken(req)) {
+      await handleAdminApi(req, res, reqUrl, null, true);
+      return;
+    }
     if (!session) {
       if (pathname === '/favicon.ico' || pathname === '/favicon.svg') {
         res.writeHead(204, BASE_SECURITY_HEADERS);

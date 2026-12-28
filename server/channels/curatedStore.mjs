@@ -88,6 +88,26 @@ export function detectStudio(title, tags = [], sourceName = '') {
   return { name: sourceName || '其他', bonus: 0 };
 }
 
+const STUDIO_ALIAS_MAP = new Map([
+  ['麻豆传媒映画', '麻豆传媒'],
+  ['蜜桃影像传媒', '蜜桃传媒'],
+  ['星空无限传媒', '星空无限'],
+  ['天美影视', '天美传媒'],
+  ['91制片', '91制片厂'],
+  ['玩偶姐姐', 'HongkongDoll']
+]);
+const SOURCE_PLACEHOLDER_STUDIOS = new Set(['玩偶聚合', '91MD', '大奶子资源', 'JKun资源', '桃花资源', '其他', '']);
+
+export function normalizeStudioName(rawStudio, title = '', tags = []) {
+  const raw = String(rawStudio || '').trim();
+  if (STUDIO_ALIAS_MAP.has(raw)) return STUDIO_ALIAS_MAP.get(raw);
+  if (SOURCE_PLACEHOLDER_STUDIOS.has(raw)) {
+    const detected = detectStudio(title, tags, raw);
+    if (detected.name && !SOURCE_PLACEHOLDER_STUDIOS.has(detected.name)) return detected.name;
+  }
+  return raw || '其他';
+}
+
 export function isNonRealOrBlocked(title, tags = [], description = '') {
   if (isBlockedContent({ title, tags, description })) return true;
   const text = `${title || ''}\n${(tags || []).join(' ')}`;
@@ -236,6 +256,15 @@ export function createCuratedStore({
             : { lastScanAt: null, scannedCount: 0, keptCount: 0, droppedCount: 0 },
           items: Array.isArray(parsed.items) ? parsed.items : []
         };
+        let normalizedChanged = false;
+        for (const it of state.items) {
+          const nextStudio = normalizeStudioName(it.studio, it.title, it.tags);
+          if (nextStudio !== it.studio) {
+            it.studio = nextStudio;
+            normalizedChanged = true;
+          }
+        }
+        if (normalizedChanged) save();
       }
     } catch (err) {
       console.error('[curated] 读取精选库失败:', err.message);
@@ -324,7 +353,7 @@ export function createCuratedStore({
       code: idInfo.code,
       normKey: idInfo.norm,
       title: record.title,
-      studio: record.studio || studioInfo.name,
+      studio: normalizeStudioName(record.studio || studioInfo.name, record.title, record.tags),
       actor: record.actor || record.author || '',
       tags: Array.isArray(record.tags) ? record.tags.slice(0, 20) : [],
       cover: record.cover || '',
@@ -447,7 +476,13 @@ export function createCuratedStore({
         tier: it.tier || 'pending',
         pinned: !!it.pinned,
         pixels: it.pixels || 0,
-        badge
+        badge,
+        visionSummary: it.visionScore ? {
+          faceVisible: !!it.visionScore.faceVisible,
+          faceScore: Number(it.visionScore.faceScore) || 0,
+          bodyScore: Number(it.visionScore.bodyScore) || 0,
+          sharpnessScore: Number(it.visionScore.sharpnessScore) || 0
+        } : null
       };
     });
     return { items: slice, total, page: safePage, pagecount, size: safeSize };
@@ -549,21 +584,25 @@ export function createCuratedStore({
       const bodyScore = Math.max(0, Math.min(10, Number(rec.bodyScore) || 0));
       const sharpnessScore = Math.max(0, Math.min(10, Number(rec.sharpnessScore) || 0));
       const faceVisible = !!rec.faceVisible;
+      const isRealPerson = rec.isRealPerson !== false;
       item.visionScore = {
         faceScore,
         bodyScore,
         sharpnessScore,
         faceVisible,
+        isRealPerson,
         model: String(rec.model || ''),
         scoredAt: new Date().toISOString()
       };
       if (rec.suggestedTier && ['S', 'A', 'B', 'rejected', 'pending'].includes(rec.suggestedTier)) {
         item.tier = rec.suggestedTier;
-      } else if (faceVisible && faceScore >= 8 && (item.pixels || 0) >= 720) {
+      } else if (!isRealPerson || sharpnessScore <= 3 || (!faceVisible && bodyScore < 7)) {
+        item.tier = 'rejected';
+      } else if (faceVisible && faceScore >= 8 && sharpnessScore >= 6 && (item.pixels || 0) >= 720) {
         item.tier = 'S';
-      } else if (bodyScore >= 8 && (item.pixels || 0) >= 720) {
+      } else if (bodyScore >= 8 && sharpnessScore >= 6 && (item.pixels || 0) >= 720) {
         item.tier = 'A';
-      } else if ((item.pixels || 0) >= 720 && faceScore >= 6) {
+      } else if ((faceScore >= 6 || bodyScore >= 6) && sharpnessScore >= 5) {
         item.tier = 'B';
       }
       item.updatedAt = new Date().toISOString();

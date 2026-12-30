@@ -22,14 +22,55 @@ async function downloadEpisode(url, signal, progress) {
     throw Error('视频格式异常，请更换线路后重试');
   }
 
+  function attributes(line) {
+    const fields = Object.create(null);
+    const pattern = /([A-Z0-9-]+)=("[^"]*"|[^,"]+)(?:,|$)/y;
+    const text = line.slice(line.indexOf(':') + 1);
+    while (pattern.lastIndex < text.length) {
+      const match = pattern.exec(text);
+      if (!match || match[1] in fields) throw Error('播放列表属性无效');
+      fields[match[1]] = match[2].replace(/^"|"$/g, '');
+    }
+    return fields;
+  }
+
+  function parseKey(line) {
+    const fields = attributes(line);
+    if (fields.METHOD === 'NONE') return null;
+    if (fields.METHOD !== 'AES-128' || (fields.KEYFORMAT && fields.KEYFORMAT !== 'identity')) {
+      throw Error('当前加密方式不支持下载');
+    }
+    if (!crypto.subtle) throw Error('请使用支持 Web Crypto 的 HTTPS 浏览器');
+    if (!fields.URI || (fields.IV !== undefined && !/^0x[0-9a-f]{1,32}$/i.test(fields.IV))) {
+      throw Error('分片密钥信息无效');
+    }
+    return { url: fields.URI, iv: fields.IV, key: null };
+  }
+
+  async function media(source, encryption, sequence) {
+    if (!encryption) return read(source);
+    if (!encryption.key) {
+      const raw = await read(encryption.url);
+      if (raw.size !== 16) throw Error('分片密钥长度异常');
+      encryption.key = await crypto.subtle.importKey('raw', await raw.arrayBuffer(), 'AES-CBC', false, ['decrypt']);
+    }
+    // RFC 8216 section 5.2: unsigned sequence number in network byte order.
+    const hex = (encryption.iv ? encryption.iv.slice(2) : sequence.toString(16)).padStart(32, '0');
+    const iv = Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
+    const ciphertext = await read(source);
+    try {
+      const bytes = await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, encryption.key, await ciphertext.arrayBuffer());
+      return new Blob([bytes]);
+    } catch {
+      throw Error('分片解密失败，请刷新播放页后重试');
+    }
+  }
+
   let file = await read(url);
   let format = await kind(file);
   for (let level = 0; format === 'playlist'; level++) {
     if (level > 2 || file.size > 2097152) throw Error(unsupported);
     const lines = (await file.text()).split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-    if (lines.some(x => /^#EXT-X-(SESSION-KEY|KEY):/.test(x) && !x.endsWith(':METHOD=NONE'))) {
-      throw Error('此视频使用加密分片，无法下载');
-    }
     if (lines.some(x => /^#EXT-X-(BYTERANGE|DISCONTINUITY$|GAP|MEDIA:TYPE=AUDIO)/.test(x))) throw Error(unsupported);
     const sources = lines.filter(x => !x.startsWith('#'));
     if (!sources.length) throw Error(unsupported);
@@ -39,22 +80,34 @@ async function downloadEpisode(url, signal, progress) {
       continue;
     }
     if (!lines.includes('#EXT-X-ENDLIST')) throw Error('仅支持已完结的点播流');
-    const maps = lines.filter(x => x.startsWith('#EXT-X-MAP:'));
     const parts = [];
-    if (maps.length) {
-      const init = maps[0].match(/URI="([^"]+)"/);
-      if (maps.length !== 1 || !init || maps[0].includes('BYTERANGE')) throw Error(unsupported);
-      const header = await read(init[1]);
-      if (await kind(header) !== 'mp4') throw Error(unsupported);
-      parts.push(header);
+    let encryption = null;
+    let sequence = 0n;
+    let index = 0;
+    let hasMap = false;
+    for (const line of lines) {
+      signal.throwIfAborted();
+      if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+        const number = line.split(':')[1];
+        if (index || !/^\d{1,20}$/.test(number)) throw Error(unsupported);
+        sequence = BigInt(number);
+      } else if (line.startsWith('#EXT-X-KEY:')) {
+        encryption = parseKey(line);
+      } else if (line.startsWith('#EXT-X-MAP:')) {
+        const init = attributes(line);
+        if (hasMap || index || !init.URI || init.BYTERANGE || (encryption && !encryption.iv)) throw Error(unsupported);
+        const header = await media(init.URI, encryption, sequence);
+        if (await kind(header) !== 'mp4') throw Error(unsupported);
+        parts.push(header);
+        hasMap = true;
+      } else if (!line.startsWith('#')) {
+        const part = await media(line, encryption, sequence++);
+        if (await kind(part) !== (hasMap ? 'fragment' : 'ts')) throw Error(unsupported);
+        parts.push(part);
+        progress(Math.floor(100 * ++index / sources.length));
+      }
     }
-    for (const [index, source] of sources.entries()) {
-      const part = await read(source);
-      if (await kind(part) !== (maps.length ? 'fragment' : 'ts')) throw Error(unsupported);
-      parts.push(part);
-      progress(Math.floor(100 * (index + 1) / sources.length));
-    }
-    format = maps.length ? 'mp4' : 'ts';
+    format = hasMap ? 'mp4' : 'ts';
     file = new Blob(parts);
   }
   if (!['ts', 'mp4'].includes(format)) throw Error(unsupported);

@@ -15,6 +15,7 @@ import crypto, { webcrypto } from 'node:crypto';
 import worker, { primaryMedia } from '../worker/index.js';
 import { createQuality } from './channels/quality.mjs';
 import { createCuratedStore } from './channels/curatedStore.mjs';
+import { libraryRequest } from './auth/library.mjs';
 import { createChannelManager } from './channels/manager.mjs';
 import { createTrafficStore } from './auth/traffic.mjs';
 import { createUserStore } from './auth/userStore.mjs';
@@ -695,6 +696,22 @@ const server = http.createServer(async (req, res) => {
     }
 
     traffic.track(session, req, res);
+
+    if (pathname === '/api/library') {
+      let change;
+      if (req.method === 'POST' && req.headers['content-type']?.split(';')[0] === 'application/json') {
+        try {
+          change = JSON.parse((await readBody(req, 32768)).toString());
+        } catch {
+          return writeJson(res, 400, { error: '请求格式无效' });
+        }
+      } else if (req.method !== 'GET') {
+        return writeJson(res, 405, {});
+      }
+      const directory = path.join(path.dirname(AUTH_USERS_FILE), 'library');
+      const [status, result] = libraryRequest(directory, session, change);
+      return writeJson(res, status, result);
+    }
 
     // 2.5 账户管理后台接口（仅 admin 可访问）
     if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {

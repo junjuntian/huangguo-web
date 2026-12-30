@@ -143,6 +143,39 @@ try {
     assert.equal((await fetch(`${baseUrl}/admin.html`, { headers: { Cookie: friendCookie } })).status, 403);
     assert.equal((await fetch(`${baseUrl}/api/admin/users`, { headers: { Cookie: friendCookie } })).status, 403);
 
+    // 两次独立登录共享观影数据，换账号后的旧页面不能写入。
+    const library = async (Cookie) => (await fetch(baseUrl + '/api/library', { headers: { Cookie } })).json();
+    const { account } = await library(friendCookie);
+    const change = (action, item, Cookie = friendCookie) => fetch(baseUrl + '/api/library', {
+      method: 'POST', headers: { Cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account, action, item })
+    });
+    assert.equal((await fetch(baseUrl + '/api/library')).status, 401);
+    const item = { vod_id: 'custom:test:1', ep: '1', time: 25, duration: 120 };
+    assert.equal((await change('favorite', item)).status, 200);
+    assert.equal((await change('progress', item)).status, 200);
+    const secondLogin = await fetch(baseUrl + '/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'friend1', password: createdFriend.password })
+    });
+    const secondCookie = secondLogin.headers.get('set-cookie').split(';')[0];
+    assert.equal((await change('progress', { ...item, ep: '2', time: 51 }, secondCookie)).status, 200);
+    const synced = await library(friendCookie);
+    assert.equal(synced.favorites[0].vod_id, item.vod_id);
+    assert.equal(synced.history[0].time, 51);
+    assert.equal(Object.keys(synced.episodes).length, 2);
+    assert.equal((await change('clearHistory', null, adminCookie)).status, 409);
+    const other = await library(adminCookie);
+    assert.deepEqual([other.favorites, other.history, other.episodes], [[], [], {}]);
+    await change('removeHistory', item);
+    assert.deepEqual((await library(secondCookie)).episodes, {});
+    await change('progress', item);
+    await change('clearHistory');
+    assert.equal((await library(secondCookie)).history.length, 0);
+    assert.equal((await library(secondCookie)).favorites.length, 1);
+    await change('unfavorite', item);
+    assert.equal((await library(secondCookie)).favorites.length, 0);
+
     const stats = async () => {
       const r = await fetch(`${baseUrl}/api/admin/users`, { headers: { Cookie: adminCookie } });
       const data = await r.json();

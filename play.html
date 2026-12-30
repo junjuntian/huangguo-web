@@ -111,7 +111,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261228c"></script>
+<script src="app.js?v=20261230a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const GROUP_SIZE = 20;
@@ -187,7 +187,9 @@ function applySpeed(rate) {
   });
 }
 
+let progressReady = false;
 function persistNow() {
+  if (!progressReady) return;
   const video = $('#video');
   if (!DATA.id || !DATA.item || !video) return;
   const t = Math.floor(video.currentTime || 0);
@@ -284,6 +286,7 @@ function bindControls() {
     }
   }
 
+  video.addEventListener('loadedmetadata', () => { progressReady = true; });
   video.addEventListener('timeupdate', paint);
   video.addEventListener('durationchange', paint);
   video.addEventListener('progress', paint);
@@ -303,7 +306,10 @@ function bindControls() {
   // 每 3 秒自动保存续播进度
   clearInterval(saveTimer);
   saveTimer = setInterval(() => { if (!video.paused) persistNow(); }, 3000);
-  window.addEventListener('beforeunload', persistNow);
+  window.addEventListener('pagehide', persistNow);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) persistNow();
+  });
 
   const togglePlay = () => { video.paused ? video.play().catch(() => {}) : video.pause(); };
   btnPlay.onclick = togglePlay;
@@ -467,6 +473,7 @@ function switchCodec(codec) {
 
 async function loadEpisode(ep, push) {
   persistNow();
+  progressReady = false;
   DATA.ep = String(ep);
   const activeIdx = Math.max(0, DATA.episodes.findIndex((e) => String(e.ep) === DATA.ep));
   DATA.groupIdx = Math.floor(activeIdx / GROUP_SIZE);
@@ -542,6 +549,7 @@ async function loadRelated(id) {
 }
 
 async function init() {
+  await HGStore.refresh();
   const id = qs('id', '');
   const epParam = new URLSearchParams(location.search).get('ep');
   if (!id) { $('#title').textContent = '缺少剧集参数'; setPlayerStatus('请从首页选择剧集进入', 'bad'); return; }

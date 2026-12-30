@@ -23,11 +23,67 @@ function fmtShortTime(sec) {
   return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
 
-// ===== 本地状态持久化：收藏 / 观看历史 / 断点续播 / 默认倍速 =====
+// 账号资料由服务端保存，倍速仍为设备偏好。
 const HGStore = (() => {
-  const FAV_KEY = 'hg_favorites_v1';
-  const HIS_KEY = 'hg_history_v1';
-  const EP_KEY = 'hg_ep_progress_v1';
+  let account;
+  let favorites = [];
+  let historyList = [];
+  let episodes = {};
+  let pending = 0;
+  let revision = 0;
+  let queue = Promise.resolve();
+
+  function notifyFailure() {
+    let banner = document.getElementById('library-error');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'library-error';
+      banner.setAttribute('role', 'alert');
+      banner.style.cssText = 'position:fixed;bottom:16px;left:5%;background:#862323;color:white;padding:12px;z-index:9999';
+      document.body.appendChild(banner);
+    }
+    banner.textContent = '账号记录同步失败，请检查网络并刷新页面。';
+  }
+
+  async function refresh() {
+    if (pending) return false;
+    const start = ++revision;
+    try {
+      const response = await fetch('/api/library', { cache: 'no-store' });
+      if (response.status === 401) location.replace('/login');
+      if (!response.ok) throw Error('library');
+      const data = await response.json();
+      if (start !== revision) return false;
+      if (account && account !== data.account) {
+        location.reload();
+        return false;
+      }
+      account = data.account;
+      favorites = data.favorites;
+      historyList = data.history;
+      episodes = data.episodes;
+      return true;
+    } catch {
+      notifyFailure();
+      return false;
+    }
+  }
+
+  function send(action, item) {
+    revision++;
+    pending++;
+    queue = queue.then(async () => {
+      const response = await fetch('/api/library', {
+        method: 'POST', keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account, action, item })
+      });
+      if (response.status === 401) location.replace('/login');
+      if (response.status === 409) location.reload();
+      if (!response.ok) throw Error('library');
+    }).catch(notifyFailure).finally(() => { pending--; });
+  }
+
   const SPD_KEY = 'hg_playback_speed_v1';
 
   function readJson(key, fallback) {
@@ -41,8 +97,7 @@ const HGStore = (() => {
   }
 
   function getFavorites() {
-    const arr = readJson(FAV_KEY, []);
-    return Array.isArray(arr) ? arr : [];
+    return favorites.slice();
   }
   function isFav(id) {
     const sid = String(id || '');
@@ -55,7 +110,8 @@ const HGStore = (() => {
     const idx = list.findIndex((x) => String(x.vod_id) === sid);
     if (idx >= 0) {
       list.splice(idx, 1);
-      writeJson(FAV_KEY, list);
+      favorites = list;
+      send('unfavorite', { vod_id: sid });
       return false;
     }
     list.unshift({
@@ -66,24 +122,22 @@ const HGStore = (() => {
       vod_score: item.vod_score || item.score || '',
       addedAt: Date.now()
     });
-    writeJson(FAV_KEY, list.slice(0, 300));
+    favorites = list.slice(0, 300);
+    send('favorite', favorites[0]);
     return true;
   }
-  function clearFavorites() { writeJson(FAV_KEY, []); }
+  function clearFavorites() {
+    favorites = [];
+    send('clearFavorites');
+  }
 
   function getHistory() {
-    const arr = readJson(HIS_KEY, []);
-    return Array.isArray(arr) ? arr : [];
-  }
-  function getEpMap() {
-    const obj = readJson(EP_KEY, {});
-    return obj && typeof obj === 'object' ? obj : {};
+    return historyList.slice();
   }
   function getProgress(id, ep) {
     const sid = String(id || '');
     if (ep !== undefined && ep !== null) {
-      const map = getEpMap();
-      const rec = map[sid + ':' + String(ep)];
+      const rec = episodes[JSON.stringify([sid, String(ep)])];
       if (rec) return rec;
     }
     const h = getHistory().find((x) => String(x.vod_id) === sid);
@@ -93,13 +147,10 @@ const HGStore = (() => {
   }
   function getWatchedEps(id) {
     const sid = String(id || '');
-    const map = getEpMap();
     const watched = {};
-    const prefix = sid + ':';
-    for (const k of Object.keys(map)) {
-      if (k.startsWith(prefix)) {
-        const ep = k.slice(prefix.length);
-        const rec = map[k];
+    for (const rec of Object.values(episodes)) {
+      if (rec.vod_id === sid) {
+        const ep = rec.ep;
         const pct = rec && rec.duration > 0 ? Math.min(100, Math.round((rec.time / rec.duration) * 100)) : 0;
         if (pct > 3 || (rec && rec.time >= 5)) watched[ep] = Math.max(pct, 15);
       }
@@ -113,15 +164,10 @@ const HGStore = (() => {
     const time = Math.max(0, Math.floor(Number(entry.time) || 0));
     const duration = Math.max(0, Math.floor(Number(entry.duration) || 0));
 
-    // 分集续播表
-    const map = getEpMap();
-    map[sid + ':' + ep] = { ep, time, duration, updatedAt: Date.now() };
-    const keys = Object.keys(map);
-    if (keys.length > 600) {
-      keys.sort((a, b) => (map[a].updatedAt || 0) - (map[b].updatedAt || 0));
-      for (let i = 0; i < keys.length - 500; i++) delete map[keys[i]];
-    }
-    writeJson(EP_KEY, map);
+    const key = JSON.stringify([sid, ep]);
+    const previous = episodes[key];
+    if (previous && previous.time === time && previous.duration === duration) return;
+    episodes[key] = { vod_id: sid, ep, time, duration, updatedAt: Date.now() };
 
     // 观看历史列表
     const list = getHistory().filter((x) => String(x.vod_id) !== sid);
@@ -136,15 +182,21 @@ const HGStore = (() => {
       duration,
       updatedAt: Date.now()
     });
-    writeJson(HIS_KEY, list.slice(0, 200));
+    historyList = list.slice(0, 200);
+    send('progress', historyList[0]);
   }
   function removeHistory(id) {
     const sid = String(id || '');
-    writeJson(HIS_KEY, getHistory().filter((x) => String(x.vod_id) !== sid));
+    historyList = historyList.filter(x => x.vod_id !== sid);
+    for (const [key, record] of Object.entries(episodes)) {
+      if (record.vod_id === sid) delete episodes[key];
+    }
+    send('removeHistory', { vod_id: sid });
   }
   function clearHistory() {
-    writeJson(HIS_KEY, []);
-    writeJson(EP_KEY, {});
+    historyList = [];
+    episodes = {};
+    send('clearHistory');
   }
 
   function getSpeed() {
@@ -158,7 +210,7 @@ const HGStore = (() => {
   return {
     getFavorites, isFav, toggleFav, clearFavorites,
     getHistory, getProgress, getWatchedEps, saveProgress, removeHistory, clearHistory,
-    getSpeed, setSpeed
+    refresh, getSpeed, setSpeed
   };
 })();
 
@@ -497,7 +549,7 @@ function bindCards(el, callbacks) {
     c.onclick = (ev) => {
       if (ev.target.closest('.card-fav') || ev.target.closest('.card-del') || ev.target.closest('.card-admin-bar')) return;
       const id = c.dataset.id;
-      const ep = c.dataset.ep || '1';
+      const ep = c.dataset.ep || HGStore.getProgress(id)?.ep || '1';
       if (/^custom:([^:]+):(.+)$/.test(id)) {
         const m = id.match(/^custom:([^:]+):(.+)$/);
         openPlayWindow('channel-play.html?ch=' + encodeURIComponent(m[1]) + '&id=' + encodeURIComponent(m[2]) + '&ep=' + encodeURIComponent(ep));

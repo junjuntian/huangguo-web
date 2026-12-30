@@ -54,7 +54,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261228c"></script>
+<script src="app.js?v=20261230a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = {
@@ -290,6 +290,7 @@ async function runHealthCheck() {
 }
 
 async function init() {
+  await HGStore.refresh();
   try {
     const r = await fetch('/api/custom/channels');
     if (r.status === 401) { location.replace('/login'); return; }

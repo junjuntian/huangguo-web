@@ -114,7 +114,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261228c"></script>
+<script src="app.js?v=20261230a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 let hlsPlayer = null;
@@ -211,7 +211,9 @@ function applySpeed(rate) {
   $('#btn-speed').textContent = (Number.isInteger(r) ? r.toFixed(1) : String(r)) + 'x';
   document.querySelectorAll('#speed-menu button').forEach((b) => b.classList.toggle('active', Number(b.dataset.rate) === r));
 }
+let progressReady = false;
 function persistNow() {
+  if (!progressReady) return;
   const video = $('#video');
   if (!DATA.compositeId || !DATA.item || !video) return;
   const t = Math.floor(video.currentTime || 0);
@@ -280,6 +282,7 @@ function bindControls() {
       renderStatus();
     }
   }
+  video.addEventListener('loadedmetadata', () => { progressReady = true; });
   video.addEventListener('timeupdate', paint);
   video.addEventListener('durationchange', paint);
   video.addEventListener('progress', paint);
@@ -295,7 +298,10 @@ function bindControls() {
 
   clearInterval(saveTimer);
   saveTimer = setInterval(() => { if (!video.paused) persistNow(); }, 3000);
-  window.addEventListener('beforeunload', persistNow);
+  window.addEventListener('pagehide', persistNow);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) persistNow();
+  });
 
   const togglePlay = () => { video.paused ? video.play().catch(() => {}) : video.pause(); };
   btnPlay.onclick = togglePlay;
@@ -427,6 +433,7 @@ async function playMedia(primaryUrl, fallbackUrl, triedFallback, resumeAt) {
 
 async function loadEpisode(ep, push, preferredSource, resumeOverride) {
   persistNow();
+  progressReady = false;
   const isNewEp = String(ep) !== DATA.ep || !preferredSource;
   DATA.ep = String(ep);
   if (isNewEp && !preferredSource) DATA.failedLines = new Set();
@@ -483,15 +490,16 @@ function step(delta) {
 }
 
 async function init() {
+  await HGStore.refresh();
   DATA.ch = qs('ch', '');
   DATA.id = qs('id', '');
-  DATA.ep = qs('ep', '1');
   if (!DATA.ch || !DATA.id) {
     $('#title').textContent = '缺少频道或视频参数';
     setPlayerStatus('请从频道列表选择视频进入', 'bad');
     return;
   }
   DATA.compositeId = `custom:${DATA.ch}:${DATA.id}`;
+  DATA.ep = qs('ep', HGStore.getProgress(DATA.compositeId)?.ep || '1');
   $('#btn-back').href = 'channels.html?ch=' + encodeURIComponent(DATA.ch);
 
   try {

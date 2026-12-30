@@ -104,7 +104,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261228c"></script>
+<script src="app.js?v=20261230a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = {
@@ -272,6 +272,7 @@ function resetList() {
 }
 
 async function init() {
+  await HGStore.refresh();
   renderContinue();
   chips($('#top10-tabs'), RANK_TABS, STATE.rank, (v) => loadTop10(v));
   loadTop10(STATE.rank);
@@ -310,6 +311,20 @@ async function init() {
   resetList();
   observeInfiniteScroll($('#scroll-sentinel'), () => loadPage(false));
 }
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) location.reload();
+});
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || !await HGStore.refresh()) return;
+  renderContinue();
+  if (STATE.view === 'fav' || STATE.view === 'his') openLibrary(STATE.view);
+  document.querySelectorAll('.card-fav[data-fav-id]').forEach(button => {
+    const active = HGStore.isFav(button.dataset.favId);
+    button.classList.toggle('active', active);
+    button.textContent = active ? '♥' : '♡';
+    button.title = active ? '取消收藏' : '加入收藏';
+  });
+});
 init();
 </script>
 </body>

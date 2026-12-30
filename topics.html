@@ -41,7 +41,7 @@
 <footer>私人访问 · 仅限授权使用</footer>
 
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261228c"></script>
+<script src="app.js?v=20261230a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = { slug: '', page: 0, pages: 1, total: 0, loading: false, topics: [] };
@@ -82,6 +82,7 @@ async function loadPage(reset) {
 function reset() { STATE.page = 0; STATE.pages = 1; loadPage(true); }
 
 async function init() {
+  await HGStore.refresh();
   try {
     const d = await api('/topics');
     STATE.topics = d.list || [];

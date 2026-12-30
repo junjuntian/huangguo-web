@@ -80,6 +80,7 @@ const ALLOWED_STATIC = new Map([
   ['/curate', { file: 'curate.html', type: 'text/html; charset=utf-8', cache: 'no-store', adminOnly: true }],
   ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/play.css', { file: 'play.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
+  ['/download.js', { file: 'download.js', type: 'application/javascript; charset=utf-8', cache: 'no-store' }],
   ['/app.js', { file: 'app.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=300' }],
   ['/config.js', { file: 'config.js', type: 'application/javascript; charset=utf-8', cache: 'no-store' }],
   ['/favicon.svg', { file: 'favicon.svg', type: 'image/svg+xml', cache: 'public, max-age=86400' }],

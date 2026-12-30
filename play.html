@@ -7,7 +7,7 @@
 <title>播放 · 私人影院</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261216e">
 <link rel="stylesheet" href="style.css?v=20261216c">
-<link rel="stylesheet" href="play.css?v=20261216c">
+<link rel="stylesheet" href="play.css?v=20261230b">
 </head>
 <body class="play-body">
 <header class="play-topbar">
@@ -88,6 +88,8 @@
         <button id="btn-next" type="button" disabled>下一集 →</button>
         <a id="btn-source" href="#" target="_blank" rel="noreferrer">流地址 ↗</a>
       </div>
+      <button id="download-episode" type="button" disabled>↓ 下载本集</button>
+      <small id="download-status" role="status" hidden></small>
     </aside>
   </section>
 
@@ -110,6 +112,7 @@
 
 <footer>私人访问 · 仅限授权使用</footer>
 
+<script src="download.js"></script>
 <script src="config.js?v=20261227a"></script>
 <script src="app.js?v=20261230a"></script>
 <script>
@@ -471,7 +474,11 @@ function switchCodec(codec) {
   playStream(target, proxy || null, false, pos);
 }
 
+const download = setupDownload($('#download-episode'), $('#download-status'));
+let episodeRequest = 0;
 async function loadEpisode(ep, push) {
+  const request = ++episodeRequest;
+  download.reset();
   persistNow();
   progressReady = false;
   DATA.ep = String(ep);
@@ -496,6 +503,7 @@ async function loadEpisode(ep, push) {
 
   try {
     const d = await getPlay(DATA.id, DATA.ep);
+    if (request !== episodeRequest) return;
     if (!d.url) throw Error('未取到播放地址');
     const preferHevc = !!(d.hevc && d.hevc !== d.url && canPlayHevc());
     STREAM = {
@@ -513,6 +521,10 @@ async function loadEpisode(ep, push) {
     const initUrl = preferHevc ? STREAM.hevc : STREAM.h264;
     const initFallback = preferHevc ? STREAM.hevcProxy : STREAM.h264Proxy;
     $('#btn-source').href = initUrl;
+    download.ready(() => ({
+      url: STREAM.codec === 'hevc' ? STREAM.hevcProxy : STREAM.h264Proxy,
+      name: DATA.item.vod_name + '-第' + DATA.ep + '集'
+    }));
 
     // 断点续播检查：若该集有未看完的历史秒数则自动跳转
     let resumeAt = 0;
@@ -525,6 +537,7 @@ async function loadEpisode(ep, push) {
     renderStreamStatus();
     playStream(initUrl, initFallback || null, false, resumeAt);
   } catch (e) {
+    if (request !== episodeRequest) return;
     const reason = String((e && e.message) || e || '未知错误');
     setPlayerStatus('播放地址解析失败：' + reason, 'bad');
     $('#player-loading').textContent = '解析失败：' + reason;

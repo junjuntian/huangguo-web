@@ -185,3 +185,11 @@
   .episodes{grid-template-columns:repeat(5,minmax(0,1fr))}
   .detail-bar{grid-template-columns:84px 1fr;gap:14px;padding:14px}
 }
+
+#download-episode{
+  width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;
+  background:#292929;color:#fff;font-weight:600;cursor:pointer
+}
+#download-episode:hover:not(:disabled){border-color:var(--accent);background:#39191b}
+#download-episode:disabled{opacity:.45;cursor:default}
+#download-status{color:var(--muted);line-height:1.5;overflow-wrap:anywhere}

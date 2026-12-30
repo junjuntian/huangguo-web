@@ -7,7 +7,7 @@
 <title>频道播放 · 私人影院</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261216e">
 <link rel="stylesheet" href="style.css?v=20261228a">
-<link rel="stylesheet" href="play.css?v=20261216d">
+<link rel="stylesheet" href="play.css?v=20261230b">
 </head>
 <body class="play-body">
 <header class="play-topbar">
@@ -93,6 +93,8 @@
         <button id="btn-next" type="button" disabled>下一集 →</button>
         <a id="btn-source" href="#" target="_blank" rel="noreferrer">流地址 ↗</a>
       </div>
+      <button id="download-episode" type="button" disabled>↓ 下载本集</button>
+      <small id="download-status" role="status" hidden></small>
     </aside>
   </section>
 
@@ -113,6 +115,7 @@
 
 <footer>私人访问 · 仅限授权使用</footer>
 
+<script src="download.js"></script>
 <script src="config.js?v=20261227a"></script>
 <script src="app.js?v=20261230a"></script>
 <script>
@@ -431,7 +434,11 @@ async function playMedia(primaryUrl, fallbackUrl, triedFallback, resumeAt) {
   });
 }
 
+const download = setupDownload($('#download-episode'), $('#download-status'));
+let episodeRequest = 0;
 async function loadEpisode(ep, push, preferredSource, resumeOverride) {
+  const request = ++episodeRequest;
+  download.reset();
   persistNow();
   progressReady = false;
   const isNewEp = String(ep) !== DATA.ep || !preferredSource;
@@ -454,6 +461,7 @@ async function loadEpisode(ep, push, preferredSource, resumeOverride) {
     const r = await fetch(`/api/custom/${encodeURIComponent(DATA.ch)}/play?` + qsObj.toString());
     if (r.status === 401) { location.replace('/login'); return; }
     const d = await r.json();
+    if (request !== episodeRequest) return;
     if (!r.ok || !d.url) throw Error(d.error || ('HTTP ' + r.status));
     if (Array.isArray(d.lines) && d.lines.length) DATA.lines = d.lines;
     DATA.activeSource = d.activeSource || preferredSource || '';
@@ -463,6 +471,7 @@ async function loadEpisode(ep, push, preferredSource, resumeOverride) {
     const primary = d.preferProxy && d.proxy ? d.proxy : d.url;
     const fallback = d.preferProxy ? d.url : d.proxy;
     $('#btn-source').href = d.url;
+    download.ready(() => ({ url: d.proxy, name: DATA.item.title + '-第' + DATA.ep + '集' }));
 
     let resumeAt = Number(resumeOverride || 0) || 0;
     if (!resumeAt) {
@@ -475,6 +484,7 @@ async function loadEpisode(ep, push, preferredSource, resumeOverride) {
     renderStatus();
     playMedia(primary, fallback, false, resumeAt);
   } catch (e) {
+    if (request !== episodeRequest) return;
     if (preferredSource) DATA.activeSource = preferredSource;
     if (!tryAutoSwitchLine(String(e.message || e), resumeOverride || 0)) {
       setPlayerStatus('播放地址解析失败：' + String(e.message || e), 'bad');

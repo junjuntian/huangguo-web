@@ -1,8 +1,6 @@
 // Use only the authenticated playback proxy. Keep media on the device.
 async function downloadEpisode(url, signal, progress) {
   const unsupported = '当前线路不支持下载，请尝试其他线路';
-  const limit = 512 * 1024 * 1024;
-  let total = 0;
   async function read(source) {
     const target = new URL(source, location.href);
     if (target.origin !== location.origin || !/^\/(?:raw|api\/custom\/[\w-]+\/proxy)$/.test(target.pathname) || !target.searchParams.get('url')) {
@@ -11,19 +9,8 @@ async function downloadEpisode(url, signal, progress) {
     const response = await fetch(target, { signal, redirect: 'error' });
     if (response.status === 401) throw Error('登录已过期，请重新登录');
     if (response.status !== 200) throw Error('下载失败，请稍后重试');
-    const reader = response.body.getReader();
-    const parts = [];
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > limit) {
-        await reader.cancel();
-        throw Error('本集超过浏览器下载上限 512 MB');
-      }
-      parts.push(value);
-    }
-    return new Blob(parts);
+    // Let the browser spool large responses to its own Blob storage.
+    return response.blob();
   }
   async function kind(blob) {
     const bytes = new Uint8Array(await blob.slice(0, 564).arrayBuffer());

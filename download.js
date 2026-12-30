@@ -1,260 +1,221 @@
-// Use only the authenticated playback proxy. Keep media on the device.
-async function downloadEpisode(url, signal, progress, received = () => {}) {
-  const unsupported = '当前线路不支持下载，请尝试其他线路';
-  async function read(source) {
-    const target = new URL(source, location.href);
-    if (target.origin !== location.origin || !/^\/(?:raw|api\/custom\/[\w-]+\/proxy)$/.test(target.pathname) || !target.searchParams.get('url')) {
-      throw Error(unsupported);
-    }
-    const response = await fetch(target, { signal, redirect: 'error' });
-    if (response.status === 401) throw Error('登录已过期，请重新登录');
-    if (response.status !== 200) throw Error('下载失败，请稍后重试');
-    const length = Number(response.headers.get('content-length'));
-    const meter = new TransformStream({
-      transform(chunk, output) {
-        received(chunk.byteLength, source === url ? length : 0);
-        output.enqueue(chunk);
-      }
-    });
-    return new Response(response.body.pipeThrough(meter)).blob();
-  }
-  async function kind(blob) {
-    const bytes = new Uint8Array(await blob.slice(0, 564).arrayBuffer());
-    const tag = new TextDecoder().decode(bytes.slice(4, 8));
-    if (tag === 'ftyp') return 'mp4';
-    if (['moof', 'styp', 'sidx', 'emsg'].includes(tag)) return 'fragment';
-    if (bytes[0] === 71 && bytes[188] === 71 && blob.size % 188 === 0) return 'ts';
-    if (new TextDecoder().decode(bytes).startsWith('#EXTM3U')) return 'playlist';
-    throw Error('视频格式异常，请更换线路后重试');
-  }
+function localEpisode(account, id, data) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('hg-local-v1', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('episodes');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction('episodes', data ? 'readwrite' : 'readonly');
+      const store = tx.objectStore('episodes');
+      const op = data ? store.put(data, [account, id]) : store.get([account, id]);
+      tx.oncomplete = () => resolve(op.result);
+      tx.onabort = () => reject(tx.error);
+      db.close();
+    };
+  });
+}
 
-  function attributes(line) {
-    const fields = Object.create(null);
-    const pattern = /([A-Z0-9-]+)=("[^"]*"|[^,"]+)(?:,|$)/y;
-    const text = line.slice(line.indexOf(':') + 1);
-    while (pattern.lastIndex < text.length) {
-      const match = pattern.exec(text);
-      if (!match || match[1] in fields) throw Error('播放列表属性无效');
-      fields[match[1]] = match[2].replace(/^"|"$/g, '');
-    }
-    return fields;
-  }
 
-  function parseKey(line) {
-    const fields = attributes(line);
-    if (fields.METHOD === 'NONE') return null;
-    if (fields.METHOD !== 'AES-128' || (fields.KEYFORMAT && fields.KEYFORMAT !== 'identity')) {
-      throw Error('当前加密方式不支持下载');
-    }
-    if (!crypto.subtle) throw Error('请使用支持 Web Crypto 的 HTTPS 浏览器');
-    if (!fields.URI || (fields.IV !== undefined && !/^0x[0-9a-f]{1,32}$/i.test(fields.IV))) {
-      throw Error('分片密钥信息无效');
-    }
-    return { url: fields.URI, iv: fields.IV, key: null };
-  }
+let folder;
+let refreshMarks = () => {};
+let localUrls = [];
+const directoryKey = 'download-folder';
+const episodeKey = (video, ep) => JSON.stringify([video, String(ep)]);
 
-  async function media(source, encryption, sequence) {
-    if (!encryption) return read(source);
-    if (!encryption.key) {
-      const raw = await read(encryption.url);
-      if (raw.size !== 16) throw Error('分片密钥长度异常');
-      encryption.key = await crypto.subtle.importKey('raw', await raw.arrayBuffer(), 'AES-CBC', false, ['decrypt']);
-    }
-    // RFC 8216 section 5.2: unsigned sequence number in network byte order.
-    const hex = (encryption.iv ? encryption.iv.slice(2) : sequence.toString(16)).padStart(32, '0');
-    const iv = Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
-    const ciphertext = await read(source);
-    try {
-      const bytes = await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, encryption.key, await ciphertext.arrayBuffer());
-      return new Blob([bytes]);
-    } catch {
-      throw Error('分片解密失败，请刷新播放页后重试');
-    }
-  }
+async function directory() {
+  if (!HGStore.account) return null;
+  folder ||= await localEpisode(HGStore.account, directoryKey);
+  return folder && await folder.queryPermission() === 'granted' ? folder : null;
+}
 
-  let file = await read(url);
-  let format = await kind(file);
-  for (let level = 0; format === 'playlist'; level++) {
-    if (level > 2 || file.size > 2097152) throw Error(unsupported);
-    const lines = (await file.text()).split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-    if (lines.some(x => /^#EXT-X-(BYTERANGE|DISCONTINUITY$|GAP|MEDIA:TYPE=AUDIO)/.test(x))) throw Error(unsupported);
-    const sources = lines.filter(x => !x.startsWith('#'));
-    if (!sources.length) throw Error(unsupported);
-    if (lines.some(x => x.startsWith('#EXT-X-STREAM-INF:'))) {
-      file = await read(sources[0]);
-      format = await kind(file);
-      continue;
+async function findFile(id) {
+  const dir = await directory();
+  if (!dir) return null;
+  const info = await localEpisode(HGStore.account, id);
+  if (!info) return null;
+  for (const ext of ['mp4','ts']) {
+    const filename = info.filename + '.' + ext;
+    const file = await dir.getFileHandle(filename).then(handle => handle.getFile()).catch(() => null);
+    if (!file || !file.size) continue;
+    if (info.pending) {
+      const response = await fetch('/api/download/' + info.pending + '/status', { cache:'no-store' });
+      if (!response.ok) continue;
+      const result = await response.json();
+      if (result.state !== 'done' || result.format !== ext || result.bytes !== file.size) continue;
+      info.bytes = result.bytes;
+      info.segments = result.segments;
+      delete info.pending;
+      await localEpisode(HGStore.account, id, info);
     }
-    if (!lines.includes('#EXT-X-ENDLIST')) throw Error('仅支持已完结的点播流');
-    const parts = [];
-    let encryption = null;
-    let sequence = 0n;
-    let index = 0;
-    let hasMap = false;
-    for (const line of lines) {
-      signal.throwIfAborted();
-      if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
-        const number = line.split(':')[1];
-        if (index || !/^\d{1,20}$/.test(number)) throw Error(unsupported);
-        sequence = BigInt(number);
-      } else if (line.startsWith('#EXT-X-KEY:')) {
-        encryption = parseKey(line);
-      } else if (line.startsWith('#EXT-X-MAP:')) {
-        const init = attributes(line);
-        if (hasMap || index || !init.URI || init.BYTERANGE || (encryption && !encryption.iv)) throw Error(unsupported);
-        const header = await media(init.URI, encryption, sequence);
-        if (await kind(header) !== 'mp4') throw Error(unsupported);
-        parts.push(header);
-        hasMap = true;
-      } else if (!line.startsWith('#')) {
-        const part = await media(line, encryption, sequence++);
-        if (await kind(part) !== (hasMap ? 'fragment' : 'ts')) throw Error(unsupported);
-        parts.push(part);
-        progress(Math.floor(100 * ++index / sources.length));
-      }
-    }
-    format = hasMap ? 'mp4' : 'ts';
-    file = new Blob(parts);
+    if (file.size === info.bytes) return { file, ...info };
   }
-  if (!['ts', 'mp4'].includes(format)) throw Error(unsupported);
-  return { file: file.slice(0, file.size, format === 'ts' ? 'video/mp2t' : 'video/mp4'), format };
+  return null;
+}
+
+function watchLocalEpisodes(videoId) {
+  let generation = 0;
+  refreshMarks = async () => {
+    const version = ++generation;
+    for (const button of document.querySelectorAll('#episodes [data-ep]')) {
+      const saved = await findFile(episodeKey(videoId, button.dataset.ep)).catch(() => null);
+      if (version !== generation) return;
+      button.classList.toggle('offline-ready', !!saved);
+      if (saved) button.setAttribute('aria-label', '第' + button.dataset.ep + '集，已下载');
+      else button.removeAttribute('aria-label');
+    }
+  };
+  new MutationObserver(refreshMarks).observe(document.querySelector('#episodes'), {childList:true});
+  window.addEventListener('focus', refreshMarks);
+  const poll = setInterval(() => {
+    if (!document.hidden && folder) refreshMarks();
+  }, 8000);
+  window.addEventListener('pagehide', () => clearInterval(poll), {once:true});
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshMarks(); });
+  refreshMarks();
 }
 
 function setupDownload(button, status) {
   let current;
-  button.onclick = () => {
-    const source = current();
-    const panel = window.open('', 'hgEpisodeDownloads');
+  const jobs = new Map();
+  const authorize = document.createElement('button');
+  authorize.textContent = '关联视频文件夹';
+  authorize.type = 'button';
+  authorize.hidden = !window.showDirectoryPicker;
+  button.after(authorize);
+  authorize.onclick = async () => {
+    try {
+      const selected = await window.showDirectoryPicker({mode:'read'});
+      await localEpisode(HGStore.account, directoryKey, selected);
+      folder = selected;
+      refreshMarks();
+      status.hidden = false;
+      status.textContent = '已关联，请将本站下载的视频保存到该文件夹';
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        status.hidden = false;
+        status.textContent = '请选择单独的视频子文件夹';
+      }
+    }
+  };
+
+  function show(message) {
     status.hidden = false;
-    if (!panel) {
-      status.textContent = '请允许本站弹出下载窗口后重试';
-      return;
-    }
-    if (panel.location.href === 'about:blank') panel.location.replace('/downloads.html');
-    status.textContent = '正在连接下载队列…';
-    const deadline = Date.now() + 15000;
-    function submit() {
-      try {
-        if (!panel.closed && panel.enqueueEpisode) {
-          const added = panel.enqueueEpisode(source);
-          if (!button.disabled && current?.().id === source.id) {
-            status.textContent = added ? '已加入下载队列，可继续选集' : '本集已在队列中';
-          }
+    status.textContent = message;
+  }
+
+  async function monitor(source, job) {
+    let last = performance.now();
+    let bytes = 0;
+    try {
+      while (true) {
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        const response = await fetch('/api/download/' + job.key + '/status', {cache:'no-store'});
+        if (!response.ok) throw Error('任务已结束，请查看浏览器下载记录');
+        const state = await response.json();
+        if (state.state === 'failed') throw Error('下载中断，请重试');
+        if (state.state === 'done') {
+          const filename = job.filename;
+          await localEpisode(source.account, source.id, {filename, bytes:state.bytes, segments:state.segments});
+          refreshMarks();
+          show(source.name + ' · 已发送完成，请查看浏览器下载记录');
           return;
         }
-        if (!panel.closed && Date.now() < deadline) {
-          setTimeout(submit, 150);
-          return;
-        }
-      } catch {}
-      status.textContent = '下载窗口连接失败，请关闭该窗口后重试';
+        const now = performance.now();
+        const speed = (state.bytes - bytes) * 1000 / (now - last);
+        bytes = state.bytes;
+        last = now;
+        const rate = speed >= 1048576 ? (speed / 1048576).toFixed(2) + ' MB/s' : (speed / 1024).toFixed(1) + ' KB/s';
+        const progress = state.percent == null ? '' : state.percent + '% · ';
+        job.text = state.state === 'running' ? progress + rate + ' · ' + (bytes / 1048576).toFixed(1) + ' MB' : '排队中';
+        show(Array.from(jobs.values(), j => j.title + ' · ' + j.text).join('\\n'));
+      }
+    } catch (err) {
+      show(source.name + ' · ' + err.message);
+    } finally {
+      jobs.delete(source.id);
     }
-    submit();
+  }
+
+  button.onclick = async () => {
+    if (!current) return;
+    const source = { ...current(), account: HGStore.account };
+    if (jobs.has(source.id)) return show('本集已在下载中');
+    const job = { title:source.name, text:'准备中' };
+    jobs.set(source.id, job);
+    try {
+      const response = await fetch('/api/download', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(source)
+      });
+      if (!response.ok) throw Error('当前线路无法下载，请刷新后重试');
+      Object.assign(job, await response.json());
+      if (source.account) {
+        await localEpisode(source.account, source.id, {filename:job.filename, pending:job.key}).catch(() => {});
+      }
+      const link = document.createElement('a');
+      link.href = '/api/download/' + job.key;
+      link.download = job.filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      show('已提交浏览器下载');
+      monitor(source, job);
+    } catch (error) {
+      jobs.delete(source.id);
+      show(error.message);
+    }
   };
   return {
-    reset() {
-      current = null;
-      button.disabled = true;
-      status.hidden = true;
-    },
-    ready(getSource) {
-      current = getSource;
-      button.disabled = false;
-    }
+    reset() { current = null; button.disabled = true; },
+    ready(getSource) { current = getSource; button.disabled = false; }
   };
 }
 
-function startQueue(container) {
-  const tasks = new Map();
-  let running = 0;
-
-  function pump() {
-    for (const task of tasks.values()) {
-      if (running >= 2) break;
-      if (!task.started) {
-        task.started = true;
-        running++;
-        run(task);
-      }
-    }
+async function playLocal(videoId, ep, valid, retry) {
+  const saved = await findFile(episodeKey(videoId, ep)).catch(() => null);
+  if (!saved || !valid()) return false;
+  const video = document.querySelector('#video');
+  const ts = saved.file.name.endsWith('.ts');
+  if (ts) {
+    await loadHlsLib();
+    if (!window.Hls?.isSupported() || !saved.segments.length) return false;
   }
-
-  async function run(task) {
-    const { source, controller, label, action } = task;
-    let total = 0;
-    let previous = 0;
-    let last = performance.now();
-    let percent = null;
-    function display() {
-      const now = performance.now();
-      const speed = (total - previous) * 1000 / Math.max(1, now - last);
-      const rate = speed >= 1048576 ? (speed / 1048576).toFixed(2) + ' MB/s' : (speed / 1024).toFixed(1) + ' KB/s';
-      label.textContent = [percent === null ? '正在下载' : percent + '%', rate, (total / 1048576).toFixed(1) + ' MB'].join(' · ');
-      previous = total;
-      last = now;
-    }
-    display();
-    const timer = setInterval(display, 1000);
-    try {
-      const { file, format } = await downloadEpisode(source.url, controller.signal, value => {
-        percent = value;
-      }, (bytes, length) => {
-        total += bytes;
-        if (length && total < length) percent = Math.floor(100 * total / length);
-        else if (length) percent = null;
-      });
-      controller.signal.throwIfAborted();
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(file);
-      link.download = source.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120) + '.' + format;
-      link.textContent = '手动保存';
-      action.replaceWith(link);
-      link.click();
-      setTimeout(() => {
-        URL.revokeObjectURL(link.href);
-        link.remove();
-      }, 60000);
-      label.textContent = '已提交浏览器保存 · ' + format.toUpperCase() + ' · ' + (file.size / 1048576).toFixed(1) + ' MB';
-    } catch (error) {
-      label.textContent = controller.signal.aborted ? '已取消' : error.message;
-      action.remove();
-    } finally {
-      clearInterval(timer);
-      tasks.delete(source.id);
-      running--;
-      pump();
-    }
+  if (!valid()) return false;
+  destroyPlayer();
+  localUrls.forEach(url => URL.revokeObjectURL(url));
+  localUrls = [];
+  function objectUrl(blob) {
+    const url = URL.createObjectURL(blob);
+    localUrls.push(url);
+    return url;
   }
-
-  window.enqueueEpisode = source => {
-    if (tasks.has(source.id)) return false;
-    const row = document.createElement('article');
-    const title = document.createElement('strong');
-    title.textContent = source.name;
-    const label = document.createElement('small');
-    label.textContent = '等待下载';
-    const action = document.createElement('button');
-    action.textContent = '取消';
-    row.append(title, label, action);
-    container.prepend(row);
-    const controller = new AbortController();
-    const task = { source, controller, label, action, started: false };
-    tasks.set(source.id, task);
-    action.onclick = () => {
-      controller.abort();
-      action.disabled = true;
-      if (!task.started) {
-        tasks.delete(source.id);
-        label.textContent = '已取消';
-        action.remove();
-      }
-    };
-    pump();
-    return true;
-  };
-  window.addEventListener('beforeunload', event => {
-    if (!tasks.size) return;
-    event.preventDefault();
-    event.returnValue = true;
-  });
+  const pos = HGStore.getProgress(videoId, ep)?.time || 0;
+  function resume() {
+    if (!valid()) return;
+    if (pos > 3 && pos < video.duration - 8) video.currentTime = pos;
+    video.play().catch(() => {});
+  }
+  function fallback() {
+    if (valid()) retry();
+  }
+  document.querySelector('#player-loading').style.display = 'none';
+  if (ts) {
+    const max = Math.ceil(Math.max(...saved.segments.map(x => x[1])));
+    const lines = ['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:' + max];
+    let offset = 0;
+    for (const [size, seconds] of saved.segments) {
+      lines.push('#EXTINF:' + seconds + ',', objectUrl(saved.file.slice(offset,offset+size,'video/mp2t')));
+      offset += size;
+    }
+    lines.push('#EXT-X-ENDLIST');
+    hlsPlayer = new Hls();
+    hlsPlayer.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) fallback(); });
+    hlsPlayer.on(Hls.Events.MANIFEST_PARSED, resume);
+    hlsPlayer.loadSource(objectUrl(new Blob([lines.join('\n')], {type:'application/vnd.apple.mpegurl'})));
+    hlsPlayer.attachMedia(video);
+  } else {
+    video.onerror = fallback;
+    video.addEventListener('loadedmetadata', resume, {once:true});
+    video.src = objectUrl(saved.file);
+  }
+  return true;
 }

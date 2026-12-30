@@ -7,7 +7,7 @@
 <title>频道播放 · 私人影院</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261216e">
 <link rel="stylesheet" href="style.css?v=20261228a">
-<link rel="stylesheet" href="play.css?v=20261230b">
+<link rel="stylesheet" href="play.css?v=20261231local">
 </head>
 <body class="play-body">
 <header class="play-topbar">
@@ -115,9 +115,9 @@
 
 <footer>私人访问 · 仅限授权使用</footer>
 
-<script src="download.js"></script>
+<script src="download.js?v=20261231native"></script>
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261230a"></script>
+<script src="app.js?v=20261231local"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 let hlsPlayer = null;
@@ -436,7 +436,7 @@ async function playMedia(primaryUrl, fallbackUrl, triedFallback, resumeAt) {
 
 const download = setupDownload($('#download-episode'), $('#download-status'));
 let episodeRequest = 0;
-async function loadEpisode(ep, push, preferredSource, resumeOverride) {
+async function loadEpisode(ep, push, preferredSource, resumeOverride, forceOnline = !!preferredSource) {
   const request = ++episodeRequest;
   download.reset();
   persistNow();
@@ -454,6 +454,13 @@ async function loadEpisode(ep, push, preferredSource, resumeOverride) {
   $('#player-loading').textContent = '正在获取播放地址…';
   DATA.resolution = '';
   DATA.note = '';
+  if (!forceOnline && await playLocal(DATA.compositeId, DATA.ep, () => request === episodeRequest,
+      () => loadEpisode(DATA.ep, false, '', 0, true)).catch(() => false)) {
+    $('#download-status').hidden = false;
+    $('#download-status').textContent = '正在播放本地文件';
+    return;
+  }
+  if (request !== episodeRequest) return;
   try {
     const qsObj = new URLSearchParams({ id: DATA.id, ep: DATA.ep });
     if (preferredSource) qsObj.set('source', preferredSource);
@@ -471,7 +478,7 @@ async function loadEpisode(ep, push, preferredSource, resumeOverride) {
     const primary = d.preferProxy && d.proxy ? d.proxy : d.url;
     const fallback = d.preferProxy ? d.url : d.proxy;
     $('#btn-source').href = d.url;
-    download.ready(() => ({ id: JSON.stringify([DATA.compositeId, DATA.ep]), url: d.proxy, name: DATA.item.title + '-第' + DATA.ep + '集' }));
+    download.ready(() => ({ id: JSON.stringify([DATA.compositeId, DATA.ep]), token: d.downloadToken, name: DATA.item.title + '-第' + DATA.ep + '集' }));
 
     let resumeAt = Number(resumeOverride || 0) || 0;
     if (!resumeAt) {
@@ -509,6 +516,7 @@ async function init() {
     return;
   }
   DATA.compositeId = `custom:${DATA.ch}:${DATA.id}`;
+  watchLocalEpisodes(DATA.compositeId);
   DATA.ep = qs('ep', HGStore.getProgress(DATA.compositeId)?.ep || '1');
   $('#btn-back').href = 'channels.html?ch=' + encodeURIComponent(DATA.ch);
 

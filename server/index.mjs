@@ -35,6 +35,8 @@ const mainChannel = {
   userAgent:'Mozilla/5.0',referer:(process.env.SITE_URL || 'https://huangguoai.io')+'/',
   allowedMediaHosts:(process.env.HG_PRIMARY_HOSTS||'bustvg.cn,bnghgs.cn').split(',')
 };
+import { createDownloads } from './download.mjs';
+const downloads = createDownloads(id => id === 'main' ? mainChannel : channelManager.getChannel(id), channelManager.proxyMediaStream);
 const hd = process.env.HG_QUALITY_CACHE && createQuality(channelManager,mainChannel,process.env.HG_QUALITY_CACHE);
 
 const HOST = process.env.HOST || '127.0.0.1';
@@ -80,7 +82,6 @@ const ALLOWED_STATIC = new Map([
   ['/curate', { file: 'curate.html', type: 'text/html; charset=utf-8', cache: 'no-store', adminOnly: true }],
   ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
   ['/play.css', { file: 'play.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=300' }],
-  ['/downloads.html', { file: 'downloads.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['/download.js', { file: 'download.js', type: 'application/javascript; charset=utf-8', cache: 'no-store' }],
   ['/app.js', { file: 'app.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=300' }],
   ['/config.js', { file: 'config.js', type: 'application/javascript; charset=utf-8', cache: 'no-store' }],
@@ -551,6 +552,7 @@ async function handleCustomApi(req, res, reqUrl, session) {
       ep,
       url: info.url,
       proxy,
+      downloadToken: downloads.issue(session, proxyChId, info.url),
       preferProxy: !!info.preferProxy,
       duration: info.duration || 0,
       activeSource: info.activeSource || ch.id,
@@ -698,6 +700,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     traffic.track(session, req, res);
+    if (pathname === '/api/download' || pathname.startsWith('/api/download/')) {
+      return await downloads.handle(req, res, reqUrl, session, writeJson, readBody);
+    }
 
     if (pathname === '/api/library') {
       let change;
@@ -742,15 +747,17 @@ const server = http.createServer(async (req, res) => {
         body
       });
       const webRes = await worker.fetch(webReq, process.env);
-      if (hd && pathname==='/api/play' && webRes.ok) {
+      if (pathname==='/api/play' && webRes.ok) {
         const data=await webRes.clone().json();
         if (data.id) {
-          const selected=await hd.play('main',String(data.id),String(data.ep||1),'',data);
+          const selected=hd ? await hd.play('main',String(data.id),String(data.ep||1),'',data) : data;
           if (selected.url !== data.url) {
             data.url=selected.url;
             data.proxy=reqUrl.origin+'/api/custom/'+encodeURIComponent(selected.proxyChannelId)+'/proxy?url='+encodeURIComponent(data.url);
             data.hevc=''; data.hevcProxy='';
           }
+          data.downloadToken = downloads.issue(session, selected.proxyChannelId || 'main', data.url);
+          data.hevcToken = downloads.issue(session, 'main', data.hevc);
           writeJson(res,200,data,AUTH_ENABLED?{'Set-Cookie':buildSessionCookieHeader(req,session)}:{});
           return;
         }

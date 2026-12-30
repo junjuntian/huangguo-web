@@ -210,7 +210,7 @@ const HGStore = (() => {
   return {
     getFavorites, isFav, toggleFav, clearFavorites,
     getHistory, getProgress, getWatchedEps, saveProgress, removeHistory, clearHistory,
-    refresh, getSpeed, setSpeed
+    get account() { return account; }, refresh, getSpeed, setSpeed
   };
 })();
 
@@ -784,6 +784,7 @@ async function getPlay(id, ep) {
   if (!d || !d.url) throw Error((d && d.error) || '上游未返回有效播放地址');
   return {
     url: d.url,
+    downloadToken: d.downloadToken, hevcToken: d.hevcToken,
     proxy: d.proxy || '',
     hevc: d.hevc || '',
     hevcProxy: d.hevcProxy || '',

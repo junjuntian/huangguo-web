@@ -193,3 +193,8 @@
 #download-episode:hover:not(:disabled){border-color:var(--accent);background:#39191b}
 #download-episode:disabled{opacity:.45;cursor:default}
 #download-status{color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+
+#episodes button.offline-ready::after{content:'✓';position:absolute;right:2px;top:1px;font-size:11px;color:#60e897;background:#11251e;border-radius:50%;width:14px;line-height:14px}
+
+#download-status{white-space:pre-line}
+#download-episode + button{background:none;color:#bbb;border:none;cursor:pointer;font-size:12px}

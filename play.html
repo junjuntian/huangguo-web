@@ -7,7 +7,7 @@
 <title>播放 · 私人影院</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261216e">
 <link rel="stylesheet" href="style.css?v=20261216c">
-<link rel="stylesheet" href="play.css?v=20261230b">
+<link rel="stylesheet" href="play.css?v=20261231local">
 </head>
 <body class="play-body">
 <header class="play-topbar">
@@ -112,9 +112,9 @@
 
 <footer>私人访问 · 仅限授权使用</footer>
 
-<script src="download.js"></script>
+<script src="download.js?v=20261231native"></script>
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20261230a"></script>
+<script src="app.js?v=20261231local"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const GROUP_SIZE = 20;
@@ -476,7 +476,7 @@ function switchCodec(codec) {
 
 const download = setupDownload($('#download-episode'), $('#download-status'));
 let episodeRequest = 0;
-async function loadEpisode(ep, push) {
+async function loadEpisode(ep, push, forceOnline = false) {
   const request = ++episodeRequest;
   download.reset();
   persistNow();
@@ -501,6 +501,13 @@ async function loadEpisode(ep, push) {
   $('#player-loading').style.display = '';
   $('#player-loading').textContent = '正在解析片源…';
 
+  if (!forceOnline && await playLocal(DATA.id, DATA.ep, () => request === episodeRequest,
+      () => loadEpisode(DATA.ep, false, true)).catch(() => false)) {
+    $('#download-status').hidden = false;
+    $('#download-status').textContent = '正在播放本地文件';
+    return;
+  }
+  if (request !== episodeRequest) return;
   try {
     const d = await getPlay(DATA.id, DATA.ep);
     if (request !== episodeRequest) return;
@@ -522,7 +529,7 @@ async function loadEpisode(ep, push) {
     const initFallback = preferHevc ? STREAM.hevcProxy : STREAM.h264Proxy;
     $('#btn-source').href = initUrl;
     download.ready(() => ({ id: JSON.stringify([DATA.id, DATA.ep]),
-      url: STREAM.codec === 'hevc' ? STREAM.hevcProxy : STREAM.h264Proxy,
+      token: STREAM.codec === 'hevc' ? d.hevcToken : d.downloadToken,
       name: DATA.item.vod_name + '-第' + DATA.ep + '集'
     }));
 
@@ -567,6 +574,7 @@ async function init() {
   const epParam = new URLSearchParams(location.search).get('ep');
   if (!id) { $('#title').textContent = '缺少剧集参数'; setPlayerStatus('请从首页选择剧集进入', 'bad'); return; }
   DATA.id = id;
+  watchLocalEpisodes(DATA.id);
 
   // 若 URL 未显式传 ep，优先续播上次观看集数
   let ep = epParam || '1';

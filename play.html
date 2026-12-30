@@ -521,7 +521,7 @@ async function loadEpisode(ep, push) {
     const initUrl = preferHevc ? STREAM.hevc : STREAM.h264;
     const initFallback = preferHevc ? STREAM.hevcProxy : STREAM.h264Proxy;
     $('#btn-source').href = initUrl;
-    download.ready(() => ({
+    download.ready(() => ({ id: JSON.stringify([DATA.id, DATA.ep]),
       url: STREAM.codec === 'hevc' ? STREAM.hevcProxy : STREAM.h264Proxy,
       name: DATA.item.vod_name + '-第' + DATA.ep + '集'
     }));

@@ -1,5 +1,5 @@
 // Use only the authenticated playback proxy. Keep media on the device.
-async function downloadEpisode(url, signal, progress) {
+async function downloadEpisode(url, signal, progress, received = () => {}) {
   const unsupported = '当前线路不支持下载，请尝试其他线路';
   async function read(source) {
     const target = new URL(source, location.href);
@@ -9,8 +9,14 @@ async function downloadEpisode(url, signal, progress) {
     const response = await fetch(target, { signal, redirect: 'error' });
     if (response.status === 401) throw Error('登录已过期，请重新登录');
     if (response.status !== 200) throw Error('下载失败，请稍后重试');
-    // Let the browser spool large responses to its own Blob storage.
-    return response.blob();
+    const length = Number(response.headers.get('content-length'));
+    const meter = new TransformStream({
+      transform(chunk, output) {
+        received(chunk.byteLength, source === url ? length : 0);
+        output.enqueue(chunk);
+      }
+    });
+    return new Response(response.body.pipeThrough(meter)).blob();
   }
   async function kind(blob) {
     const bytes = new Uint8Array(await blob.slice(0, 564).arrayBuffer());
@@ -116,52 +122,139 @@ async function downloadEpisode(url, signal, progress) {
 
 function setupDownload(button, status) {
   let current;
-  let task;
-  function reset() {
-    task?.abort();
-    task = current = null;
-    button.disabled = true;
-    button.textContent = '↓ 下载本集';
-    status.hidden = true;
-  }
-  button.onclick = async () => {
-    if (task) {
-      task.abort();
+  button.onclick = () => {
+    const source = current();
+    const panel = window.open('', 'hgEpisodeDownloads');
+    status.hidden = false;
+    if (!panel) {
+      status.textContent = '请允许本站弹出下载窗口后重试';
       return;
     }
-    const { url, name } = current();
-    const controller = new AbortController();
-    task = controller;
-    button.textContent = '取消下载';
-    status.hidden = false;
-    status.textContent = '正在获取视频…';
-    try {
-      const { file, format } = await downloadEpisode(url, controller.signal, percent => {
-        if (task === controller) status.textContent = '正在下载 · ' + percent + '%';
-      });
-      if (controller.signal.aborted) throw Error();
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(file);
-      link.download = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120) + '.' + format;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-      status.textContent = '已提交浏览器保存 · ' + format.toUpperCase() + ' · ' + (file.size / 1048576).toFixed(1) + ' MB';
-    } catch (error) {
-      if (task === controller) status.textContent = controller.signal.aborted ? '已取消下载' : error.message;
-    } finally {
-      if (task === controller) {
-        task = null;
-        button.textContent = '↓ 下载本集';
-      }
+    if (panel.location.href === 'about:blank') panel.location.replace('/downloads.html');
+    status.textContent = '正在连接下载队列…';
+    const deadline = Date.now() + 15000;
+    function submit() {
+      try {
+        if (!panel.closed && panel.enqueueEpisode) {
+          const added = panel.enqueueEpisode(source);
+          if (!button.disabled && current?.().id === source.id) {
+            status.textContent = added ? '已加入下载队列，可继续选集' : '本集已在队列中';
+          }
+          return;
+        }
+        if (!panel.closed && Date.now() < deadline) {
+          setTimeout(submit, 150);
+          return;
+        }
+      } catch {}
+      status.textContent = '下载窗口连接失败，请关闭该窗口后重试';
     }
+    submit();
   };
   return {
-    reset,
+    reset() {
+      current = null;
+      button.disabled = true;
+      status.hidden = true;
+    },
     ready(getSource) {
       current = getSource;
       button.disabled = false;
     }
   };
+}
+
+function startQueue(container) {
+  const tasks = new Map();
+  let running = 0;
+
+  function pump() {
+    for (const task of tasks.values()) {
+      if (running >= 2) break;
+      if (!task.started) {
+        task.started = true;
+        running++;
+        run(task);
+      }
+    }
+  }
+
+  async function run(task) {
+    const { source, controller, label, action } = task;
+    let total = 0;
+    let previous = 0;
+    let last = performance.now();
+    let percent = null;
+    function display() {
+      const now = performance.now();
+      const speed = (total - previous) * 1000 / Math.max(1, now - last);
+      const rate = speed >= 1048576 ? (speed / 1048576).toFixed(2) + ' MB/s' : (speed / 1024).toFixed(1) + ' KB/s';
+      label.textContent = [percent === null ? '正在下载' : percent + '%', rate, (total / 1048576).toFixed(1) + ' MB'].join(' · ');
+      previous = total;
+      last = now;
+    }
+    display();
+    const timer = setInterval(display, 1000);
+    try {
+      const { file, format } = await downloadEpisode(source.url, controller.signal, value => {
+        percent = value;
+      }, (bytes, length) => {
+        total += bytes;
+        if (length && total < length) percent = Math.floor(100 * total / length);
+        else if (length) percent = null;
+      });
+      controller.signal.throwIfAborted();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = source.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120) + '.' + format;
+      link.textContent = '手动保存';
+      action.replaceWith(link);
+      link.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(link.href);
+        link.remove();
+      }, 60000);
+      label.textContent = '已提交浏览器保存 · ' + format.toUpperCase() + ' · ' + (file.size / 1048576).toFixed(1) + ' MB';
+    } catch (error) {
+      label.textContent = controller.signal.aborted ? '已取消' : error.message;
+      action.remove();
+    } finally {
+      clearInterval(timer);
+      tasks.delete(source.id);
+      running--;
+      pump();
+    }
+  }
+
+  window.enqueueEpisode = source => {
+    if (tasks.has(source.id)) return false;
+    const row = document.createElement('article');
+    const title = document.createElement('strong');
+    title.textContent = source.name;
+    const label = document.createElement('small');
+    label.textContent = '等待下载';
+    const action = document.createElement('button');
+    action.textContent = '取消';
+    row.append(title, label, action);
+    container.prepend(row);
+    const controller = new AbortController();
+    const task = { source, controller, label, action, started: false };
+    tasks.set(source.id, task);
+    action.onclick = () => {
+      controller.abort();
+      action.disabled = true;
+      if (!task.started) {
+        tasks.delete(source.id);
+        label.textContent = '已取消';
+        action.remove();
+      }
+    };
+    pump();
+    return true;
+  };
+  window.addEventListener('beforeunload', event => {
+    if (!tasks.size) return;
+    event.preventDefault();
+    event.returnValue = true;
+  });
 }

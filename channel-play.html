@@ -471,7 +471,7 @@ async function loadEpisode(ep, push, preferredSource, resumeOverride) {
     const primary = d.preferProxy && d.proxy ? d.proxy : d.url;
     const fallback = d.preferProxy ? d.url : d.proxy;
     $('#btn-source').href = d.url;
-    download.ready(() => ({ url: d.proxy, name: DATA.item.title + '-第' + DATA.ep + '集' }));
+    download.ready(() => ({ id: JSON.stringify([DATA.compositeId, DATA.ep]), url: d.proxy, name: DATA.item.title + '-第' + DATA.ep + '集' }));
 
     let resumeAt = Number(resumeOverride || 0) || 0;
     if (!resumeAt) {

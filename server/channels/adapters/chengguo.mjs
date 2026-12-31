@@ -290,7 +290,13 @@ export function createChengguoAdapter(cfg = {}) {
           }
           throw err;
         }
-        const items = extractItems(data);
+        // Search may return a different CDN without the encrypted flag.
+        const items = extractItems(data).map(item => {
+          const cover = safeMediaUrl(item.cover);
+          if (!cover) return item;
+          const url = new URL(cover);
+          return { ...item, cover: 'https://' + plainPicHost + url.pathname + url.search };
+        });
         const rawCount = rawRowCount(data);
         const pg = data.pagination || {};
         const pageSize = Number(pg.dramas_page_size || pg.page_size || 30) || 30;

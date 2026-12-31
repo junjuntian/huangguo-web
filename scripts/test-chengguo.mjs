@@ -158,7 +158,7 @@ try {
         data: enc({
           success: true,
           data: {
-            items: [{ slug: `s-${pg}`, title: `搜索结果${pg}`, cover: { url: 'https://pic.ljsjlr.cn/s.png', encrypted: true } }],
+            items: [{ slug: `s-${pg}`, title: `搜索结果${pg}`, cover: { url: 'https://alternate.example.org/s.png?v=2' } }],
             pagination: { page: pg, dramas_page_size: 30, dramas_has_more: pg === 1 }
           }
         })
@@ -248,6 +248,7 @@ try {
   // 4. 关键词搜索与 dramas_has_more 分页
   const s1 = await api.list({ q: '总裁', page: 1 });
   assert.equal(s1.pagecount, 2);
+  assert.equal(s1.items[0].cover, 'https://imgpublic.example.live/s.png?v=2');
   const s2 = await api.list({ q: '总裁', page: 2 });
   assert.equal(s2.pagecount, 2);
   const s3 = await api.list({ q: '总裁', page: 3 });

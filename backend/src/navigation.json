@@ -1,0 +1,55 @@
+{
+  "sorts": [
+    {
+      "v": "latest",
+      "n": "最新更新"
+    },
+    {
+      "v": "hot",
+      "n": "当前热播"
+    },
+    {
+      "v": "original",
+      "n": "独家原创"
+    },
+    {
+      "v": "random",
+      "n": "随机推荐"
+    }
+  ],
+  "ranks": [
+    "hot",
+    "recommend",
+    "potential"
+  ],
+  "categories": [
+    {
+      "type_id": "recommend",
+      "type_name": "精选推荐"
+    },
+    {
+      "type_id": "ai-duanju",
+      "type_name": "AI成人短剧"
+    },
+    {
+      "type_id": "ai-manju",
+      "type_name": "AI成人漫剧"
+    },
+    {
+      "type_id": "ai-huanlian",
+      "type_name": "AI换脸"
+    },
+    {
+      "type_id": "ai-mogai",
+      "type_name": "AI魔改"
+    },
+    {
+      "type_id": "ranks",
+      "type_name": "排行榜"
+    },
+    {
+      "type_id": "topics",
+      "type_name": "话题精选"
+    }
+  ]
+}

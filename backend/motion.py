@@ -38,8 +38,10 @@ def make(codec, fmt, block, texture=False):
             t = i + block*12
             rgb = np.stack([x+t*9, y*2+t*3, x//2+y+t*7], axis=-1) % 256
             rgb[(x-40-t*8)**2+(y-100)**2 < 55**2] = [235, 40, 60]
-            if texture:
+            if texture is True:
                 rgb = (rgb + (80 * np.sin((x+y+t)*0.207))[...,None]) % 256
+            if isinstance(texture,np.ndarray):
+                rgb=texture[t*6:t*6+288,t*3:t*3+512]
             frame = av.VideoFrame.from_ndarray(rgb.astype('uint8'), format='rgb24')
             frame.pts = i
             output.mux(stream.encode(frame))
@@ -98,17 +100,33 @@ def check(folder, codec, fmt, texture=False):
             data=path.read_bytes()
             assert data[:cut]==init
             path.write_bytes(init+data[cut:])
+    os.environ['PROBE_TRACE']='1'
     rows,secs,peak = limited(args)
     assert not isinstance(rows,str) and len(rows)==3, rows if isinstance(rows,str) else 'missing pair'
-    print(codec,fmt,'texture' if texture else 'gradient',secs,peak)
+    print(codec,fmt,'pan' if isinstance(texture,np.ndarray) else 'texture' if texture else 'gradient',secs,peak)
     refs, hashes = [], []
     for j,path in enumerate(paths[1:3]):
         ref = subprocess.check_output(reference,input=path.read_bytes(),timeout=8,stderr=subprocess.DEVNULL)
         w,h,d,jpeg = json.loads(ref)
         refs.append(int(d,16))
+        with av.open(str(path)) as src:
+            frames=list(src.decode(video=0))
+        y=np.fromfile(str(path)+'.y',np.uint8).reshape(h,w)
+        errors=[np.mean(np.abs(f.to_ndarray()[:h,:w].astype(float)-y)) for f in frames]
+        assert np.argmin(errors)==0
+        small=frames[0].reformat(width=17,height=16,format='gray').to_ndarray()
+        scaled=np.fromfile(str(path)+'.gray',np.uint8).reshape(16,17)
+        def dh(a):
+            return int.from_bytes(np.packbits(a[:,:-1]>a[:,1:]).tobytes(),'big')
+        assert dh(small)==refs[-1]
+        blocks=np.split(y,np.arange(1,16)*h//16)
+        prev=np.array([[int(v.mean()) for v in np.split(block,np.arange(1,17)*w//17,axis=1)] for block in blocks])
+        expanded=np.clip(np.rint((prev.astype(float)-16)*255/219),0,255)
+        print('PTS',float(frames[0].time),'Y MAE',round(errors[0],4),'box/range',distance(dh(prev),dh(small)),distance(dh(expanded),dh(small)),'gray MAE',round(np.abs(scaled.astype(float)-small).mean(),3),'round flips',distance(dh(scaled),dh(small)))
         rw,rh,digest = rows[j].split()
         assert (int(rw),int(rh))==(w,h)==(512,288)
         hashes.append(int(digest,16))
+        assert dh(scaled)==hashes[-1]
         a=Image.open(io.BytesIO(base64.b64decode(jpeg)))
         b=Image.open(str(path)+'.jpg')
         assert a.size==b.size==(480,270) and b.mode=='RGB' and a.format==b.format=='JPEG'
@@ -117,12 +135,8 @@ def check(folder, codec, fmt, texture=False):
     if hashes:
         assert (rows[-1]=='true')==same(hashes,hashes)
         print('self / cross',same(refs,refs),same(hashes,hashes),same(refs,hashes))
-        assert same(refs,refs) and same(hashes,hashes)
-        if not texture:
-            assert same(refs,hashes)
-        elif not same(refs,hashes):
-            print('KNOWN FAILURE: same input not matched across implementations')
-
+        if texture is True:
+            assert same(refs,refs) and same(hashes,hashes) and same(refs,hashes)
         check_js = """
 import {inspectHlsWithFrames} from './server/channels/probe.mjs';
 import {sameVideo} from './server/channels/quality.mjs';
@@ -150,10 +164,42 @@ console.log(sameVideo(video(py),video(rs)));
     assert limited(args)[0]=='rejected'
     cut.write_bytes(b'0'*(12*1024*1024+1))
     assert limited(args)[0]=='rejected'
+    return refs, hashes
 
 
-with tempfile.TemporaryDirectory(dir='backend/target') as tmp:
-    for codec in ('h264','hevc'):
-        for fmt in ('mpegts','mp4'):
-            check(Path(tmp),codec,fmt)
-    check(Path(tmp),'h264','mp4',True)
+def matrix():
+    # Offline, unmodified test fixtures from the scikit-image wheel.
+    import importlib.util
+    directory=Path(importlib.util.find_spec('skimage').origin).parent/'data'
+    frames=[np.asarray(Image.open(directory/name).convert('RGB').resize((672,600)))
+            for name in ['coffee.png','astronaut.png']]
+    with tempfile.TemporaryDirectory(dir='backend/target') as tmp:
+        folder=Path(tmp)
+        outputs={}
+        for codec in ('h264','hevc'):
+            for fmt in ('mpegts','mp4'):
+                for name,asset in [('gradient',False),('coffee',frames[0]),('portrait',frames[1])]:
+                    print(name)
+                    outputs[codec,fmt,name]=check(folder,codec,fmt,asset)
+        check(folder,'h264','mp4',True)
+        js="""import {sameVideo} from './server/channels/quality.mjs';
+const pairs=JSON.parse(process.argv[1]).map(hashes=>({hashes,duration:4}));
+const refs=pairs.filter((_,i)=>i%2===0);
+console.log(JSON.stringify(refs.map(a=>pairs.map(b=>sameVideo(a,b)))));"""
+        params=json.dumps([[f'{x:064x}' for x in p] for row in outputs.values() for p in row])
+        rows=json.loads(subprocess.check_output(['node','--input-type=module','-e',js,params]))
+        misses=extras=changes=0
+        for left,row in zip(outputs,rows):
+            for i,right in enumerate(outputs):
+                old,cross=row[2*i:2*i+2]
+                expected=left[-1]==right[-1]
+                misses+=expected and not cross
+                extras+=not expected and cross
+                changes+=old!=cross
+                print(left,right,[distance(x,y) for x,y in zip(outputs[left][0],outputs[right][1])],old,cross)
+        print('misses, extras, changes',misses,extras,changes)
+        assert not (misses or extras or changes)
+
+
+if __name__=='__main__':
+    matrix()

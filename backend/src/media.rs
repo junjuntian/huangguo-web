@@ -1,0 +1,336 @@
+//! Authenticated dispatch shared by the worker-compatible routes and channel adapters.
+use super::*;
+use upstream::*;
+
+use regex::Regex;
+use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization;
+pub type Query = HashMap<String, String>;
+pub fn param<'a>(q: &'a Query, k: &str, default: &'a str) -> &'a str {
+    q.get(k)
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default)
+}
+pub fn positive(s: &str, max: u64) -> u64 {
+    s.parse::<u64>().unwrap_or(1).clamp(1, max)
+}
+pub fn text(v: &V) -> String {
+    match v {
+        V::Number(n) => n.to_string(),
+        V::String(s) => s.trim().to_owned(),
+        _ => String::new(),
+    }
+}
+pub fn segment(id: &str) -> Net<&str> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.len() > 256
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err((400, "无效编号"));
+    }
+    Ok(id)
+}
+pub fn value<'a>(v: &'a V, field: &str) -> &'a V {
+    field.split('.').fold(v, |obj, key| &obj[key])
+}
+pub fn num(v: &V, default: u64) -> u64 {
+    v.as_u64()
+        .or_else(|| string(v).parse().ok())
+        .filter(|x| *x > 0)
+        .unwrap_or(default)
+}
+pub fn norm(s: &str) -> String {
+    s.nfkc().collect::<String>().trim().to_lowercase()
+}
+pub fn blocked(item: &V, cfg: &V) -> bool {
+    static TEXT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"男同(?:$|[^事学桌胞])|天菜男同|耽美|壮熊|基佬|男男|同性恋|体育生男友|小伪娘|男寝.{0,8}调教|勾引直男|(?:^|[^a-z0-9])(gay|yaoi|boyslove)(?:$|[^a-z0-9])|(?:^|[\s【\[（(/·-])bl(?:$|[\s】\]）)/·-]|短剧|向|漫)").unwrap()
+    });
+    let extras = config("BLOCKED_CONTENT_KEYWORDS", "");
+    let custom = |s: &str| {
+        extras
+            .split(',')
+            .map(norm)
+            .chain(
+                cfg["blockedKeywords"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|v| norm(string(v))),
+            )
+            .any(|kw| !kw.is_empty() && s.contains(&kw))
+    };
+    for key in ["tags", "vod_tags", "vod_tag"] {
+        for tag in item[key].as_array().into_iter().flatten() {
+            let t = norm(tag.as_str().unwrap_or(string(&tag["name"])));
+            if matches!(t.as_str(), "gay" | "bl" | "boyslove" | "yaoi")
+                || ["男同", "耽美", "男男", "同性恋", "基佬", "基情", "同志"]
+                    .iter()
+                    .any(|k| t.contains(k))
+                || custom(&t)
+            {
+                return true;
+            }
+        }
+    }
+    let text = [
+        "title",
+        "description",
+        "vod_name",
+        "vod_desc",
+        "vod_content",
+        "vod_blurb",
+    ]
+    .map(|k| norm(string(&item[k])))
+    .join("\n");
+    TEXT.is_match(&text) || custom(&text)
+}
+pub fn absolute(base: &str, path: &str) -> Net<String> {
+    let url = parse(base)?.join(path).map_err(|_| BAD)?;
+    Ok(parse(url.as_str())?.into())
+}
+pub fn host_list(raw: &str) -> V {
+    json!(
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+    )
+}
+pub fn main_config() -> V {
+    let site = config("SITE_URL", "").trim_end_matches('/').to_string();
+    json!({"id":"main","name":"黄果","site":site,"allowedMediaHosts":host_list(&config("HG_PRIMARY_HOSTS","")),"referer":format!("{}/",site.trim_end_matches('/')),"userAgent":config("UPSTREAM_UA","Mozilla/5.0")})
+}
+pub fn candidates() -> Net<Vec<V>> {
+    let file = config("CUSTOM_CHANNELS_FILE", "");
+    let raw = if !file.is_empty() {
+        match fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "[]".to_owned(),
+            Err(_) => return Err(UNCONFIGURED),
+        }
+    } else {
+        config("CUSTOM_CHANNELS_JSON", "[]")
+    };
+    let parsed: V = serde_json::from_str(&raw).map_err(|_| UNCONFIGURED)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for c in parsed
+        .as_array()
+        .or_else(|| parsed["channels"].as_array())
+        .ok_or(UNCONFIGURED)?
+    {
+        let id = string(&c["id"]);
+        if c["enabled"] != false
+            && id != "main"
+            && segment(id).is_ok()
+            && !id.contains('.')
+            && seen.insert(id.to_owned())
+        {
+            out.push(c.clone())
+        }
+    }
+    out.sort_by_key(|c| matches!(string(&c["adapter"]), "aggregate" | "curated"));
+    Ok(out)
+}
+pub fn address(headers: &HeaderMap) -> String {
+    let proto = if first(headers, "x-forwarded-proto").eq_ignore_ascii_case("https") {
+        "https"
+    } else {
+        "http"
+    };
+    let host = first(headers, "x-forwarded-host");
+    let host = if host.is_empty() {
+        header(headers, "host")
+    } else {
+        host
+    };
+    if host.parse::<axum::http::uri::Authority>().is_err() || host.contains('@') {
+        return String::new();
+    }
+    format!("{proto}://{host}")
+}
+pub fn scope(path: &str) -> bool {
+    matches!(path, "/media" | "/raw" | "/hls.js" | "/api")
+        || (path.starts_with("/api/")
+            && !["/api/library", "/api/admin", "/api/download"]
+                .iter()
+                .any(|p| path == *p || path.strip_prefix(p).is_some_and(|s| s.starts_with('/'))))
+}
+pub async fn serve(
+    state: Shared,
+    uri: &axum::http::Uri,
+    method: &str,
+    h: &HeaderMap,
+    body: &[u8],
+) -> Response {
+    let path = uri.path();
+    let token = header(h, "cookie").to_owned();
+    let app = state.clone();
+    let Ok(Some(user)) =
+        tokio::task::spawn_blocking(move || app.lock().unwrap().session(&token)).await
+    else {
+        return json(401, json!({}));
+    };
+    let mut meter = Some(Meter {
+        state: state.clone(),
+        user: user.clone(),
+    });
+    let net = Transport::default();
+    let mut response = match dispatch(&net, uri, method, h, &mut meter).await {
+        Ok(r) => r,
+        Err((code, msg)) => json(code, json!({"error":msg})),
+    };
+    if let Some(meter) = meter {
+        use axum::body::HttpBody;
+        let down = if method == "HEAD" {
+            0
+        } else {
+            response.body().size_hint().exact().unwrap_or_default()
+        };
+        let size = body.len() as u64;
+        let _ = tokio::task::spawn_blocking(move || {
+            meter
+                .state
+                .lock()
+                .unwrap()
+                .traffic
+                .record(&meter.user, size, down)
+        })
+        .await;
+    }
+    if method == "HEAD" {
+        *response.body_mut() = Body::empty()
+    }
+    if header(response.headers(), "x-frame-options").is_empty() {
+        response
+            .headers_mut()
+            .insert("x-frame-options", "DENY".parse().unwrap());
+    }
+    let service = state.lock().unwrap();
+    if service.enabled() && path.starts_with("/api/") {
+        service.cookie(
+            &mut response,
+            Some(&user),
+            first(h, "x-forwarded-proto").eq_ignore_ascii_case("https"),
+        );
+    }
+    response
+}
+pub async fn dispatch(
+    net: &Transport,
+    uri: &axum::http::Uri,
+    method: &str,
+    h: &HeaderMap,
+    meter: &mut Option<Meter>,
+) -> ResultHttp {
+    let q: Query = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .into_owned()
+        .collect();
+    let path = uri.path();
+    let origin = address(h);
+    if method == "OPTIONS" {
+        return Ok(reply(204, "", "", Body::empty()));
+    }
+    if path == "/api/custom" || path.starts_with("/api/custom/") {
+        return channels::handle(net, &candidates()?, path, &q, h, &origin, method, meter).await;
+    }
+    if !matches!(method, "GET" | "HEAD") {
+        return Ok(json(405, json!({})));
+    }
+    let main = main_config();
+    let raw = param(&q, "url", "");
+    match path {
+        "/raw" => proxy(net, &main, raw, "/raw", h, method == "HEAD", meter).await,
+        "/media" => cover(net, &main, raw).await,
+        "/hls.js" => {
+            for target in config("HLS_CDN_URLS", "")
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(js) = net.text(target, "", None).await
+                    && !js.trim_start().starts_with('<')
+                    && !js.is_empty()
+                {
+                    return Ok(reply(
+                        200,
+                        "application/javascript; charset=utf-8",
+                        "public, max-age=604800",
+                        js,
+                    ));
+                }
+            }
+            Err(UNCONFIGURED)
+        }
+        _ => primary::api(net, &main, uri, h, &q, &origin).await,
+    }
+}
+pub fn unpad(key: &[u8], iv: &[u8], bytes: &[u8]) -> Net<Vec<u8>> {
+    use cbc::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+    macro_rules! decrypt {
+        ($a:ty) => {
+            cbc::Decryptor::<$a>::new_from_slices(key, iv)
+                .map_err(|_| UNCONFIGURED)?
+                .decrypt_padded_vec_mut::<Pkcs7>(bytes)
+                .map_err(|_| BAD)
+        };
+    }
+    match key.len() {
+        16 => decrypt!(aes::Aes128),
+        24 => decrypt!(aes::Aes192),
+        32 => decrypt!(aes::Aes256),
+        _ => Err(UNCONFIGURED),
+    }
+}
+fn image_type(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [255, 216, 255, ..] => Some("image/jpeg"),
+        [137, 80, 78, 71, ..] => Some("image/png"),
+        [71, 73, 70, 56, ..] => Some("image/gif"),
+        [82, 73, 70, 70, _, _, _, _, 87, 69, 66, 80, ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+async fn cover(net: &Transport, cfg: &V, target: &str) -> ResultHttp {
+    let mut copy = cfg.clone();
+    if let Ok(site) = parse(string(&cfg["site"]))
+        && let Some(host) = site.domain()
+    {
+        copy["allowedMediaHosts"]
+            .as_array_mut()
+            .ok_or(DENY)?
+            .push(json!(host))
+    }
+    let policy = Policy::media(&copy)?;
+
+    let r = net
+        .fetch(
+            &policy,
+            target,
+            reqwest::Method::GET,
+            HeaderMap::new(),
+            None,
+        )
+        .await?;
+    require_success(&r)?;
+    let mut data = bounded(r, 8 * 1024 * 1024).await?;
+    if image_type(&data).is_none() {
+        data = unpad(
+            config("IMG_KEY", "").as_bytes(),
+            config("IMG_IV", "").as_bytes(),
+            &data,
+        )?;
+    }
+    Ok(reply(
+        200,
+        image_type(&data).ok_or(BAD)?,
+        "private, max-age=86400",
+        data,
+    ))
+}

@@ -1,6 +1,17 @@
 mod accounts;
+mod channels;
+mod chengguo;
+mod composite;
+mod feeds;
 mod library;
+mod media;
+mod pages;
+#[cfg(test)]
+mod phase3_tests;
+mod playback;
+mod primary;
 mod traffic;
+mod upstream;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -315,6 +326,19 @@ async fn handle(
     req: Request,
 ) -> Response {
     let (parts, body) = req.into_parts();
+    if media::scope(parts.uri.path()) {
+        let Ok(data) = to_bytes(body, 512 * 1024).await else {
+            return json(413, json!({}));
+        };
+        return media::serve(
+            state,
+            &parts.uri,
+            parts.method.as_str(),
+            &parts.headers,
+            &data,
+        )
+        .await;
+    }
     let Ok(data) = to_bytes(body, 32769).await else {
         return json(400, json!({"error":"请求格式无效"}));
     };
@@ -417,3 +441,6 @@ async fn start() {
     .await
     .unwrap();
 }
+
+#[cfg(test)]
+mod network_tests;

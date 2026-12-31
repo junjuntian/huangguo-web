@@ -2,14 +2,13 @@
 name = "backend"
 version = "0.1.0"
 edition = "2024"
-
 [dependencies]
 jpeg-encoder = "0.7.1"
 rust_h264 = "0.6.1"
 rust_h265 = "0.5.0"
 sha2 = "0.11.3"
 axum={version="0.8",default-features=false,features=["tokio","http1"]}
-tokio={version="1",features=["rt-multi-thread","net","time"]}
+tokio={version="1",features=["rt-multi-thread","net","time","macros","sync","io-util"]}
 serde_json={version="1",features=["preserve_order"]}
 chrono="0.4"
 scrypt={version="0.11",default-features=false}
@@ -21,7 +20,20 @@ getrandom="0.3"
 hex="0.4"
 tempfile="3"
 percent-encoding="2"
-
+reqwest={version="0.13",default-features=false,features=["rustls-no-provider","stream"]}
+rustls-rustcrypto="0.1.0-pre.0"
+url="2"
+regex="1"
+unicode-normalization="0.1"
+aes="0.8"
+cbc={version="0.1",features=["alloc","block-padding"]}
+md-5="0.10"
+aes-gcm="0.10"
+hkdf="0.12"
+p256={version="0.13",features=["ecdh"]}
+rand_core={version="0.6",features=["getrandom"]}
+futures-util="0.3"
+sha1="0.10"
 [[bin]]
 name="web"
 path="src/web.rs"

@@ -21,7 +21,8 @@ pub struct Action<'a> {
 fn supported(c: &V) -> bool {
     matches!(
         string(&c["adapter"]),
-        "chengguo-api"
+        "yeguo"
+            | "chengguo-api"
             | "static-json"
             | "paginated-api"
             | "maccms-api"
@@ -56,7 +57,7 @@ pub(super) fn rewrite(c: &V, row: &mut V, origin: &str) {
         row["cover"] = json!("");
         return;
     };
-    if c["proxyCover"] == true {
+    if c["proxyCover"] == true || c["adapter"] == "yeguo" {
         row["cover"] = if Policy::media(c).and_then(|p| p.check(&url)).is_ok() {
             json!(format!(
                 "{origin}{}",
@@ -106,6 +107,7 @@ pub fn matches(row: &V, needle: &str) -> bool {
 }
 pub(super) async fn single(net: &Transport, c: &V, a: &Action<'_>) -> Net<V> {
     match string(&c["adapter"]) {
+        "yeguo" => fruit::run(net, c, a).await,
         "chengguo-api" => chengguo::run(net, c, a).await,
         "static-json" | "paginated-api" | "maccms-api" => feeds::run(net, c, a).await,
         "youzi" | "hkdoll" => pages::run(net, c, a).await,
@@ -350,7 +352,13 @@ pub async fn handle(
     if matches!(kind, "detail" | "play") && id.is_empty() {
         return Err((400, "缺少条目编号"));
     }
-    let result = if c["adapter"] == "curated" {
+    let result = if kind == "play"
+        && supported(c)
+        && string(&c["adapter"]) != "curated"
+        && string(&c["adapter"]) != "aggregate"
+    {
+        quality::choose(net, all, c, &a).await
+    } else if c["adapter"] == "curated" {
         composite::curated(net, all, c, &a, origin).await
     } else if c["adapter"] == "aggregate" {
         aggregate(net, all, c, &a, origin).await
@@ -373,6 +381,7 @@ pub async fn handle(
         }
         "list" => {
             filter(&mut data, c, origin);
+            quality::decorate(cid, &mut data);
             data["channel"] = json!(cid);
             data["name"] = json!(name);
             Ok(json(200, data))
@@ -389,6 +398,7 @@ pub async fn handle(
         }
         "play" => {
             let mut payload = play_response(c, id, ep, &data, origin, all)?;
+            quality::played(net, all, c, id, ep, &data, &mut payload);
             if let Some(m) = meter.as_ref() {
                 payload["downloadToken"] = json!(downloads::issue(
                     &m.user,

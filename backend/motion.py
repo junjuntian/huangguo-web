@@ -21,14 +21,14 @@ shim = "" if os.name != 'nt' else "import sys,types;sys.modules['resource']=type
 reference = [sys.executable, "-c", shim + "exec(open(sys.argv[1],encoding='utf8').read())", str(preview)]
 
 
-def make(codec, fmt, block, texture=False):
+def make(codec, fmt, block, texture=False, size=(512,288)):
     # Two GOPs and moving coloured gradients, no external assets.
-    y, x = np.indices((288, 512))
+    y, x = np.indices((size[1], size[0]))
     buf = io.BytesIO()
     options = {'movflags': 'empty_moov+frag_keyframe+default_base_moof'} if fmt == 'mp4' else {}
     with av.open(buf, 'w', format=fmt, options=options) as output:
         stream = output.add_stream(codec, rate=12)
-        stream.width, stream.height = 512, 288
+        stream.width, stream.height = size
         stream.pix_fmt = 'yuv420p'
         stream.gop_size = 6
         stream.options = {'preset':'fast','crf':'20','sc_threshold':'0'}
@@ -220,6 +220,15 @@ console.log(JSON.stringify(refs.map(a=>pairs.map(b=>sameVideo(a,b)))));"""
         assert not (misses or extras or changes)
 
 
+def scan_fixtures():
+    # Synthetic moving shapes. Only the two short samples are encoded; duration
+    # and 720p admission are tested separately with synthetic manifests.
+    for block in (1,2):
+        Path('backend/target/sample5-%d.ts'%block).write_bytes(make('h264','mpegts',block))
+        Path('backend/target/sample5-hi%d.ts'%block).write_bytes(make('h264','mpegts',block,size=(1280,720)))
+    print('isolated HLS probe fixture ready')
+
+
 def browser_clip():
     # Generated offline. The play and download fixtures share exactly these bytes.
     with av.open('backend/target/demo4.mp4', 'w') as out:
@@ -233,7 +242,9 @@ def browser_clip():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--browser-clip']:
+    if sys.argv[1:] == ['--scan-fixtures']:
+        scan_fixtures()
+    elif sys.argv[1:] == ['--browser-clip']:
         browser_clip()
     else:
         matrix()

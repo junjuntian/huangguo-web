@@ -12,7 +12,7 @@ use sha1::Sha1;
 
 type EntryKey = ([u8; 32], String);
 static GROUPS: LazyLock<Mutex<HashMap<EntryKey, V>>> = LazyLock::new(Mutex::default);
-fn key(title: &str) -> String {
+pub(super) fn key(title: &str) -> String {
     static DROP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"[\[(【（][^\])】）]{1,16}[\])】）]|(?-u:\b(?:4k|2k|1080p|720p|480p|hd|fhd|uhd|ts|mp4|m3u8|h264|h265|hevc)\b)|高清|超清|蓝光|完整版|未删减|中文字幕|中字|国语|原画").unwrap()
     });

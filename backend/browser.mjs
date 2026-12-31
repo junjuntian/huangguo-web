@@ -58,6 +58,7 @@ async function check(engine) {
   const port = server.address().port;
   await new Promise((r) => server.close(r));
   const password = randomUUID();
+  const storage=await mkdtemp(join(dir,engine+'-'));
   const env = {
     SystemRoot: process.env.SystemRoot,
     PATH: process.env.PATH,
@@ -67,9 +68,10 @@ async function check(engine) {
     CUSTOM_CHANNELS_FILE: config,
     AUTH_USER: 'Example',
     AUTH_PASS: password,
-    AUTH_USERS_FILE: join(dir, engine + '-users.json'),
-    AUTH_TRAFFIC_FILE: join(dir, engine + '-traffic.json'),
-    HG_CURATED_FILE: join(dir, engine + '-pool.json'),
+    AUTH_USERS_FILE: join(storage, engine + '-users.json'),
+    AUTH_TRAFFIC_FILE: join(storage, engine + '-traffic.json'),
+    HG_QUALITY_CACHE: join(storage,'quality.json'),
+    HG_CURATED_FILE: join(storage, engine + '-pool.json'),
   };
   const base = 'http://127.0.0.1:' + port;
   const child = spawn(
@@ -160,7 +162,28 @@ async function check(engine) {
     console.log(engine, nav.length, trace.slice(0, 8));
     assert.ok((await page.locator('.nav-custom-ch').count()) === 2);
     const user = { username: 'Other', password: randomUUID() };
+    // Preserve the old timing as a diagnostic, never as a readiness signal.
     await page.waitForTimeout(900);
+    const earlyCount=await page.locator('.card').count();
+    await page.waitForLoadState('networkidle');
+    await page.waitForFunction(()=>document.readyState==='complete' &&
+      [...document.querySelectorAll('.card')].filter(e=>e.textContent.includes('Demo')).length>=2);
+    const sample=()=>page.locator('.card').evaluateAll(nodes=>nodes.map(e=>[
+    e.dataset.id||'',e.parentElement.id,e.classList.contains('skeleton'),e.textContent.includes('Demo')]));
+    let current=await sample();
+    const deadline=Date.now()+5000;
+for(let k=0;k<3;k++){
+ if(Date.now()>deadline)throw Error("home never settled");
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+      const next=await sample();
+      if(JSON.stringify(current)!==JSON.stringify(next)){k=-1;current=next;}
+      if(current.length>16)throw Error('unexpected home duplication');
+    }
+    console.log(engine,'early, settled and sample rows',earlyCount,current.length,current.filter(v=>v[3]).length);
+    console.log(engine,'diagnostic sections',current.map(([id,section,loading,sample])=>[id==="2"?"fixture":id?"other":"empty",section,loading,sample]));
+assert.equal(current.filter(v=>v[3]).length,2);
+ assert.equal(current.filter(v=>v[1]==='continue-row').length,0);
+ assert.equal(new Set(current.map(r=>r[0]+'|'+r[1])).size,current.length);
     console.log(
       engine,
       'home API',
@@ -174,6 +197,8 @@ async function check(engine) {
     assert.equal(made.status(), 201);
     const health = await page.request.get(base + '/api/custom/health');
     const report = await health.json();
+    assert.equal(health.status(),200);
+    assert.ok(report.channels.every(x=>x.ok&&x.count===1));
     console.log(
       engine,
       'health error shape',
@@ -227,6 +252,7 @@ async function check(engine) {
     console.log(trace.slice(-6), errors);
     assert.ok(await page.locator('#grid .card').count());
     const refreshed = await page.request.get(base + '/api/custom/health');
+    assert.equal(refreshed.status(),200);
     console.log(engine, 'warm health', refreshed.status());
     await page.locator('#search input').first().fill('Demo');
     await page.locator('#search input').first().press('Enter');
@@ -385,6 +411,67 @@ async function check(engine) {
     assert.equal(await page.locator('#episodes [data-ep="2"].offline-ready').count(), 0);
     console.log(engine, 'simulated second episode decode OK', quiet);
     console.log(engine, 'final console errors', errors);
+    if(engine==='rust'&&process.argv.includes('--phase5')){
+      // The test server pins .invalid to a synthetic listener. Never runs
+      // against arbitrary production data or channels.
+      const mediaCfg=['probeA','probeB'].map((id,index)=>({
+        ...channels[index],id,name:'Sample '+id,playTemplate:site+'/grade5.m3u8',
+        inlineItems:[['seed','Offline scene A'],['next','Offline scene B']]
+      }));
+      await writeFile(config,JSON.stringify(mediaCfg));
+      const request=async(path,method='GET',data)=>{
+        const r=await page.request.fetch(base+path,{method,data});
+        assert.equal(r.status(),200,path+' '+r.status());
+        return r.json();
+      };
+      const rest='/api/admin/curated/scan/';
+      const play='/api/custom/probeA/play?id=seed&ep=1';
+      const list='/api/custom/probeA/list';
+      const began=performance.now();
+      const results=await Promise.all([request(play),request(play),request('/api/custom/probeB/play?id=seed&ep=1')]);
+      const first=await request(list);
+      assert.equal(results[0].quality,undefined);
+      assert.equal(first.items[0].quality,undefined);
+      console.log('before probe: three plays and list',Math.round(performance.now()-began),'ms');
+      const start=await request(rest+'start','POST',{sources:['probeA','probeB'],targetCount:10});
+      assert.ok(start.started);
+      assert.equal((await request(rest+'start','POST',{})).started,false);
+      const until=async(f,limit=85000)=>{
+        const deadline=Date.now()+limit;
+        while(Date.now()<deadline){const r=await f();if(r)return r;await wait(60)}
+        throw new Error('phase 5 timed out');
+      };
+      await until(async()=> (await request(rest+'status')).phase==='probing');
+      await request(rest+'stop','POST',{});
+      const paused=await until(async()=>{const s=await request(rest+'status');return !s.running&&s});
+      assert.equal(paused.phase,'stopped');
+      const row=await until(async()=> (await request(list)).items[0]?.quality);
+      assert.equal(row.pixels,720);
+      await until(async()=>{const a=await request(play);return a.lines?.length===2});
+      const pinned=await request(play+'&source=probeB');assert.equal(pinned.activeSource,'probeB');
+      const restart=await request(rest+'start','POST',{resume:true});
+      assert.equal(restart.status.processed,paused.processed);
+      const end=await until(async()=>{const s=await request(rest+'status');return !s.running&&s});
+      console.log('scan checkpoint',paused.processed,'of',end.collected,'done',end.processed,end.kept,end.mergedDup,end.droppedDead,end.droppedLowRes);
+      assert.equal(end.phase,'finished');assert.equal(end.processed,4);assert.equal(end.kept,1);assert.equal(end.mergedDup,3);
+      const doc=JSON.parse(await readFile(env.HG_CURATED_FILE,'utf8'));
+      assert.equal(doc.items[0].lines.length,4);
+      for(const frame of doc.items[0].frames){
+       const jpeg=await page.request.get(base+'/api/admin/curated/frame/'+frame);
+       assert.equal(jpeg.status(),200);
+       const stream=await jpeg.body();
+assert.equal(jpeg.headers()['content-type'],'image/jpeg');
+assert.equal(stream.subarray(0,3).toString('hex'),'ffd8ff');
+const dims=await page.evaluate(async bytes=>{const photo=new Image();photo.src='data:image/jpeg;base64,'+bytes;await photo.decode();return [photo.naturalWidth,photo.naturalHeight]},stream.toString('base64'));
+       assert.equal(dims[0],480);
+      }
+      const cache=await until(async()=>{try{const rows=JSON.parse(await readFile(env.HG_QUALITY_CACHE,'utf8'));return rows.filter(r=>r.pixels>0).length>=2&&rows}catch{return null}});
+      assert.equal(cache.filter(r=>r.pixels>0).length,2);
+      const onDisk=JSON.stringify(cache);
+      assert.ok(!onDisk.includes(site)&&!onDisk.includes('m3u8'));
+      assert.ok(cache.filter(r=>r.pixels>0).every(r=>r.hashes.length===2&&r.until>Date.now()));
+      console.log('quality, two previews, source preference, resumed scan OK');
+    }
     return nav;
   } finally {
     await page.close();

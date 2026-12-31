@@ -138,20 +138,20 @@ async fn send(tx: &Chunks, lease: &Lease, bytes: axum::body::Bytes, meter: &Mete
     meter.count(size).await;
     Ok(())
 }
-async fn read(net: &Transport, p: &Policy, url: &str) -> Net<reqwest::Response> {
+pub(super) async fn read(net: &Transport, p: &Policy, url: &str) -> Net<reqwest::Response> {
     let r = net
         .fetch(p, url, reqwest::Method::GET, HeaderMap::new(), None)
         .await?;
     require_success(&r)?;
     Ok(r)
 }
-struct Part {
-    url: String,
-    duration: f64,
-    key: Option<(String, [u8; 16])>,
-    init: bool,
+pub(super) struct Part {
+    pub(super) url: String,
+    pub(super) duration: f64,
+    pub(super) key: Option<(String, [u8; 16])>,
+    pub(super) init: bool,
 }
-fn attribute<'a>(line: &'a str, name: &str) -> Net<&'a str> {
+pub(super) fn attribute<'a>(line: &'a str, name: &str) -> Net<&'a str> {
     line.split_once(':')
         .ok_or(BAD)?
         .1
@@ -160,7 +160,7 @@ fn attribute<'a>(line: &'a str, name: &str) -> Net<&'a str> {
         .map(|v| v.trim_matches('"'))
         .ok_or(BAD)
 }
-fn playlist(text: &str, base: &url::Url) -> Net<Vec<Part>> {
+pub(super) fn playlist(text: &str, base: &url::Url) -> Net<Vec<Part>> {
     let mut parts = vec![];
     let mut duration: f64 = 0.;
     if text.lines().map(str::trim).any(|s| {
@@ -233,6 +233,26 @@ fn playlist(text: &str, base: &url::Url) -> Net<Vec<Part>> {
     Ok(parts)
 }
 
+pub(super) async fn read_part(
+    net: &Transport,
+    p: &Policy,
+    part: &Part,
+    cached: &mut Option<(String, Vec<u8>)>,
+) -> Net<Vec<u8>> {
+    let data = bounded(read(net, p, &part.url).await?, 32 * 1024 * 1024).await?;
+    let Some((uri, iv)) = &part.key else {
+        return Ok(data);
+    };
+    use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+    if cached.as_ref().is_none_or(|(s, _)| s != uri) {
+        *cached = Some((uri.clone(), bounded(read(net, p, uri).await?, 16).await?));
+    }
+    let secret = &cached.as_ref().ok_or(BAD)?.1;
+    cbc::Decryptor::<aes::Aes128>::new_from_slices(secret, iv)
+        .map_err(|_| BAD)?
+        .decrypt_padded_vec_mut::<Pkcs7>(&data)
+        .map_err(|_| BAD)
+}
 async fn transfer(
     net: &Transport,
     cfg: &V,
@@ -308,24 +328,7 @@ async fn transfer(
         lease.update(|v| v["format"] = json!(if mp4 { "mp4" } else { "ts" }));
         let mut cached = None;
         for (i, part) in parts.iter().enumerate() {
-            let mut bytes = bounded(read(net, &policy, &part.url).await?, 32 * 1024 * 1024).await?;
-            if let Some((uri, iv)) = &part.key {
-                use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
-                if cached
-                    .as_ref()
-                    .is_none_or(|(name, _): &(String, Vec<u8>)| name != uri)
-                {
-                    cached = Some((
-                        uri.clone(),
-                        bounded(read(net, &policy, uri).await?, 16).await?,
-                    ));
-                }
-                let key = &cached.as_ref().ok_or(BAD)?.1;
-                bytes = cbc::Decryptor::<aes::Aes128>::new_from_slices(key, iv)
-                    .map_err(|_| BAD)?
-                    .decrypt_padded_vec_mut::<Pkcs7>(&bytes)
-                    .map_err(|_| BAD)?;
-            }
+            let bytes = read_part(net, &policy, part, &mut cached).await?;
             let size = bytes.len();
             let tag = bytes.get(4..8);
             let valid = if part.init {

@@ -148,7 +148,7 @@ fn ep(site: &str, id: &str, n: &str) -> V {
     };
     json!({"ep":n,"title":format!("第{n}集"),"url":format!("{site}/video/{id}/{suffix}")})
 }
-async fn detail(net: &Transport, site: &str, id: &str) -> Net<V> {
+pub(super) async fn detail(net: &Transport, site: &str, id: &str) -> Net<V> {
     let id = segment(id)?;
     let api = net
         .data(
@@ -304,7 +304,7 @@ fn raw(origin: &str, url: &str) -> String {
     }
     format!("{origin}{}", proxy_path("/raw", url))
 }
-async fn play(net: &Transport, cfg: &V, q: &Query, origin: &str) -> Net<V> {
+pub(super) async fn play(net: &Transport, cfg: &V, q: &Query, origin: &str) -> Net<V> {
     let site = string(&cfg["site"]).trim_end_matches('/');
     let input = param(q, "url", "");
     if input.is_empty() {
@@ -463,6 +463,13 @@ pub async fn api(
         "recommend" => listing(net, site, "category", "ai-duanju", 1, 20, "latest").await?,
         "play" => {
             let mut data = play(net, cfg, q, origin).await?;
+            quality::schedule(
+                net,
+                cfg,
+                &text(&data["id"]),
+                &text(&data["ep"]),
+                string(&data["url"]),
+            );
             if let Some(u) = user
                 && data["url"].is_string()
             {
@@ -475,5 +482,7 @@ pub async fn api(
         }
         other => listing(net, site, "category", other, page, size, sort).await?,
     };
+    let mut out = out;
+    quality::decorate("main", &mut out);
     Ok(json(200, out))
 }

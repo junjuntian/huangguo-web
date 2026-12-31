@@ -156,7 +156,8 @@ pub fn address(headers: &HeaderMap) -> String {
     format!("{proto}://{host}")
 }
 pub fn scope(path: &str) -> bool {
-    matches!(path, "/media" | "/raw" | "/hls.js" | "/api")
+    (path.starts_with("/api/admin/curated/scan/") || path.starts_with("/api/admin/curated/frame/"))
+        || matches!(path, "/media" | "/raw" | "/hls.js" | "/api")
         || path == "/api/download"
         || path.starts_with("/api/download/")
         || (path.starts_with("/api/")
@@ -179,6 +180,20 @@ pub async fn serve(
     else {
         return json(401, json!({}));
     };
+    if path.starts_with("/api/admin/curated/scan/") || path.starts_with("/api/admin/curated/frame/")
+    {
+        if user["role"] != "admin" {
+            return json(403, json!({"error":"仅管理员可操作"}));
+        }
+        if path.starts_with("/api/admin/curated/frame/") {
+            return scan::preview(path, method)
+                .await
+                .unwrap_or_else(|(code, _)| json(code, json!({})));
+        }
+        return scan::handle(path, method, body)
+            .await
+            .unwrap_or_else(|(status, message)| json(status, json!({"error":message})));
+    }
     let mut meter = Some(Meter {
         state: state.clone(),
         user: user.clone(),
@@ -340,7 +355,9 @@ async fn cover(net: &Transport, cfg: &V, target: &str) -> ResultHttp {
         .await?;
     require_success(&r)?;
     let mut data = bounded(r, 8 * 1024 * 1024).await?;
-    if image_type(&data).is_none() {
+    if cfg["adapter"] == "yeguo" {
+        data = fruit::image(cfg, target, data)?;
+    } else if image_type(&data).is_none() {
         data = unpad(
             config("IMG_KEY", "").as_bytes(),
             config("IMG_IV", "").as_bytes(),

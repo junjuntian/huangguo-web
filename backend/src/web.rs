@@ -4,6 +4,7 @@ mod chengguo;
 mod composite;
 mod downloads;
 mod feeds;
+mod fruit;
 mod library;
 mod media;
 mod pages;
@@ -11,6 +12,8 @@ mod pages;
 mod phase3_tests;
 mod playback;
 mod primary;
+mod quality;
+mod scan;
 mod traffic;
 mod upstream;
 use axum::{
@@ -426,12 +429,16 @@ async fn start() {
         attempts: HashMap::new(),
         traffic,
     };
+
     let socket = tokio::net::TcpListener::bind((
         config("HOST", "127.0.0.1"),
         config("PORT", "8787").parse::<u16>().expect("PORT"),
     ))
     .await
     .unwrap();
+
+    quality::init();
+    scan::recover();
     let app = Router::new()
         .fallback(handle)
         .with_state(Arc::new(Mutex::new(service)));
@@ -464,7 +471,9 @@ async fn browser_server() {
     .unwrap();
     assert!(dir.starts_with(std::fs::canonicalize("backend/target").unwrap()));
     assert!(!config("AUTH_PASS", "").is_empty());
-    let fixture = network_tests::fixture(&network_tests::cfg(), Arc::default()).await;
+    let mut opts = network_tests::cfg();
+    opts["demoMedia"] = json!(true);
+    let fixture = network_tests::fixture(&opts, Arc::default()).await;
     assert!(BROWSER_NET.set(fixture).is_ok());
     start().await
 }

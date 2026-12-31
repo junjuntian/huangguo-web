@@ -101,6 +101,9 @@ export function createStaticJsonAdapter(cfg) {
     if (cache.inflight) return cache.inflight;
 
     cache.inflight = (async () => {
+      // The inline branch can finish before the assignment above returns.
+      // Give all callers the same pending promise before replacing cache.
+      await Promise.resolve();
       try {
         let rawData;
         if (Array.isArray(cfg.inlineItems)) {

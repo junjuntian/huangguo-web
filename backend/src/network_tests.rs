@@ -160,7 +160,47 @@ pub(super) async fn fixture(c: &V, closed: Arc<AtomicUsize>) -> Transport {
                         let _ = sock.write_all(&body).await;
                         return;
                     }
+                    if target.starts_with("/probe-sample/") && c["demoMedia"] == true {
+                        let filename = match target {
+                            "/probe-sample/high1.ts" => "sample5-hi1.ts",
+                            "/probe-sample/high2.ts" => "sample5-hi2.ts",
+                            "/probe-sample/1.ts" => "sample5-1.ts",
+                            "/probe-sample/2.ts" => "sample5-2.ts",
+                            _ => return,
+                        };
+                        let Ok(data) = fs::read(
+                            Path::new(env!("CARGO_MANIFEST_DIR"))
+                                .join("target")
+                                .join(filename),
+                        ) else {
+                            return;
+                        };
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(&data).await;
+                        return;
+                    }
                     match target{
+ "/voice5.m3u8"=>content="#EXTM3U\n#EXTINF:10,\nprobe-sample/1.ts\n#EXT-X-ENDLIST".into(),
+ "/grade5.m3u8"=>{tokio::time::sleep(Duration::from_millis(500)).await;content="#EXTM3U\n#EXTINF:33,\nprobe-sample/high1.ts\n#EXTINF:33,\nprobe-sample/high2.ts\n#EXT-X-ENDLIST".into()},
+"/probe5.m3u8"=>content="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360\nbroken.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=999,RESOLUTION=1280x720\nfeature.m3u8\n".into(),
+ "/feature.m3u8"=>content="#EXTM3U\n#EXTINF:33,\nprobe-sample/1.ts\n#EXTINF:33,\nprobe-sample/2.ts\n#EXT-X-ENDLIST".into(),
+
+ p if p.starts_with("/api.php/api/")=>{
+ let route=p.rsplit('/').next().unwrap();
+ let form:HashMap<_,_>=url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+ let token=match route{
+ "play" if form.get("episode_id").map(String::as_str)!=Some("72")=> "deny",
+ "result" if !form.contains_key("keyword")=>"deny",
+ "detail" if form.get("video_id").map(String::as_str)!=Some("7")=>"deny",
+ _=>route
+ };
+ content=c["responses"][token].to_string()
+ }
+
  "/vodkey"=>content="k".repeat(16),
  "/encrypted.m3u8"=>content="#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:12\n#EXT-X-KEY:METHOD=AES-128,URI=\"vodkey\"\n#EXTINF:1,\ntest.cbc\n#EXT-X-ENDLIST".into(),
  "/split.m3u8"=>content="#EXTM3U\n#EXT-X-MAP:URI=\"demo.mp4\"\n#EXTINF:1,\ninit.m4s\n#EXT-X-ENDLIST".into(),

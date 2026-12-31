@@ -8,3 +8,20 @@ jpeg-encoder = "0.7.1"
 rust_h264 = "0.6.1"
 rust_h265 = "0.5.0"
 sha2 = "0.11.3"
+axum={version="0.8",default-features=false,features=["tokio","http1"]}
+tokio={version="1",features=["rt-multi-thread","net","time"]}
+serde_json={version="1",features=["preserve_order"]}
+chrono="0.4"
+scrypt={version="0.11",default-features=false}
+hmac="0.12"
+sha256_old={package="sha2",version="0.10"}
+base64="0.22"
+subtle="2"
+getrandom="0.3"
+hex="0.4"
+tempfile="3"
+percent-encoding="2"
+
+[[bin]]
+name="web"
+path="src/web.rs"

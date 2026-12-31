@@ -129,8 +129,27 @@ def check(folder, codec, fmt, texture=False):
         assert dh(scaled)==hashes[-1]
         a=Image.open(io.BytesIO(base64.b64decode(jpeg)))
         b=Image.open(str(path)+'.jpg')
+        b.load()
         assert a.size==b.size==(480,270) and b.mode=='RGB' and a.format==b.format=='JPEG'
+        if texture is True and os.getenv('COMPARE_PHASE3'):
+            before=os.environ['COMPARE_PHASE3']
+            saved=[Path(str(source)+'.jpg').read_bytes() for source in paths[1:3]]
+            assert subprocess.run([before,codec,*paths],stdout=subprocess.DEVNULL,check=True).returncode==0
+            old=Image.open(str(path)+'.jpg').convert('RGB')
+            for source,blob in zip(paths[1:3],saved):
+                Path(str(source)+'.jpg').write_bytes(blob)
+            side=Image.new('RGB',(1440,270))
+            for slot,image in enumerate([a.convert('RGB'),old,b]):
+                side.paste(image,(480*slot,0))
+            side.save('backend/target/colors-'+path.stem+'.png')
+            print('old JPEG MAE',np.abs(np.asarray(a.convert('RGB'),float)-np.asarray(old,float)).mean(axis=(0,1)).round(2))
+            print('reference matrix/range',frames[0].colorspace,frames[0].color_range)
+            for label,opts in [('limited601',dict(src_colorspace=5,src_color_range=1)),('full601',dict(src_colorspace=5,src_color_range=2)),('limited709',dict(src_colorspace=1,src_color_range=1))]:
+                pixels=frames[0].reformat(width=480,height=270,format='rgb24',**opts).to_ndarray()
+                print(label,np.abs(np.asarray(a.convert('RGB'),float)-pixels).mean().round(2))
         err=np.abs(np.asarray(a.convert('RGB'),dtype=float)-np.asarray(b,dtype=float))
+        if texture is True:
+            assert err.mean()<12, 'texture preview color regression'
         print('hash distance',distance(refs[-1],hashes[-1]),'RGB MAE',err.mean(axis=(0,1)).round(2))
     if hashes:
         assert (rows[-1]=='true')==same(hashes,hashes)
@@ -201,5 +220,20 @@ console.log(JSON.stringify(refs.map(a=>pairs.map(b=>sameVideo(a,b)))));"""
         assert not (misses or extras or changes)
 
 
-if __name__=='__main__':
-    matrix()
+def browser_clip():
+    # Generated offline. The play and download fixtures share exactly these bytes.
+    with av.open('backend/target/demo4.mp4', 'w') as out:
+        video = out.add_stream('libx264', rate=12)
+        ctx = video.codec_context
+        ctx.width, ctx.height, ctx.pix_fmt = 320, 180, 'yuv420p'
+        for step in range(60):
+            pixels = np.full((180,320,3), [3*step,120,60], dtype=np.uint8)
+            out.mux(video.encode(av.VideoFrame.from_ndarray(pixels, format='rgb24')))
+        out.mux(video.encode())
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--browser-clip']:
+        browser_clip()
+    else:
+        matrix()

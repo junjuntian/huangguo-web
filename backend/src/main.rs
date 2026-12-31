@@ -87,6 +87,21 @@ fn thumbnail(w: usize, h: usize, y: &[u8]) -> [[u8; 17]; 16] {
         })
     })
 }
+fn resize_plane(input: &[u8], width: usize, height: usize, tw: usize, th: usize) -> Vec<f32> {
+    let xs: Vec<_> = (0..tw).map(|i| taps(width, tw, i)).collect();
+    let mut out = vec![0.; tw * th];
+    for (row, line) in out.chunks_mut(tw).enumerate() {
+        for (y, wy) in taps(height, th, row) {
+            for (x, value) in line.iter_mut().enumerate() {
+                for &(col, wx) in &xs[x] {
+                    *value += (input[y * width + col] as f64 * wy * wx) as f32;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn fingerprint(gray: &[[u8; 17]; 16]) -> [u8; 32] {
     let mut bytes = [0; 32];
     for (row, line) in gray.iter().enumerate() {
@@ -178,14 +193,15 @@ fn main() {
         let th = (h as f64 * tw as f64 / w as f64).round_ties_even() as usize & !1;
         assert!((2..=4096).contains(&th));
         let mut pixels = Vec::with_capacity(tw * th * 3);
+        let luminance = resize_plane(&y, w, h, tw, th);
+        let blue = resize_plane(&u, w / 2, h / 2, tw / 2, th / 2);
+        let red = resize_plane(&v, w / 2, h / 2, tw / 2, th / 2);
         for row in 0..th {
             for x in 0..tw {
-                let line = row * h / th;
-                let col = x * w / tw;
-                let l = (y[line * w + col] as f32 - 16.) * 255. / 219.;
-                let c = line / 2 * (w / 2) + col / 2;
-                let cb = u[c] as f32 - 128.;
-                let cr = v[c] as f32 - 128.;
+                let l = (luminance[row * tw + x] - 16.) * 255. / 219.;
+                let c = row / 2 * (tw / 2) + x / 2;
+                let cb = blue[c] - 128.;
+                let cr = red[c] - 128.;
                 for value in [l + 1.596 * cr, l - 0.392 * cb - 0.813 * cr, l + 2.017 * cb] {
                     pixels.push(value.round().clamp(0., 255.) as u8)
                 }

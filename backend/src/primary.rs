@@ -408,6 +408,7 @@ async fn play(net: &Transport, cfg: &V, q: &Query, origin: &str) -> Net<V> {
         json!({"url":link,"proxy":proxy,"preferDirect":true,"id":id,"ep":n,"hevc":alt,"hevcProxy":raw(origin,alt),"streamType":if data["streams"]["main"].is_string(){"main"}else{"preview"},"source":source,"declaredDuration":num(&data["duration"],num(&probe["duration"],0)),"workerProbe":probe}),
     )
 }
+#[allow(clippy::too_many_arguments)]
 pub async fn api(
     net: &Transport,
     cfg: &V,
@@ -415,6 +416,7 @@ pub async fn api(
     h: &HeaderMap,
     q: &Query,
     origin: &str,
+    user: Option<&V>,
 ) -> ResultHttp {
     let path = uri.path().strip_prefix("/api").ok_or(MISSING)?;
     let site = string(&cfg["site"]).trim_end_matches('/');
@@ -460,7 +462,15 @@ pub async fn api(
         }
         "recommend" => listing(net, site, "category", "ai-duanju", 1, 20, "latest").await?,
         "play" => {
-            let data = play(net, cfg, q, origin).await?;
+            let mut data = play(net, cfg, q, origin).await?;
+            if let Some(u) = user
+                && data["url"].is_string()
+            {
+                data["downloadToken"] = json!(downloads::issue(u, "main", string(&data["url"])));
+                if data["hevc"].as_str().is_some_and(|s| !s.is_empty()) {
+                    data["hevcToken"] = json!(downloads::issue(u, "main", string(&data["hevc"])));
+                }
+            }
             return Ok(json(if data["code"].is_string() { 400 } else { 200 }, data));
         }
         other => listing(net, site, "category", other, page, size, sort).await?,

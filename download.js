@@ -17,21 +17,26 @@ function localEpisode(account, id, data) {
 
 
 let folder;
+let folderOwner;
 let refreshMarks = () => {};
 let localUrls = [];
 const directoryKey = 'download-folder';
 const episodeKey = (video, ep) => JSON.stringify([video, String(ep)]);
 
-async function directory() {
-  if (!HGStore.account) return null;
-  folder ||= await localEpisode(HGStore.account, directoryKey);
-  return folder && await folder.queryPermission() === 'granted' ? folder : null;
+async function directory(account) {
+  if (!account) return null;
+  const handle = folderOwner === account ? folder : await localEpisode(account, directoryKey);
+  if (!handle || await handle.queryPermission() !== 'granted') return null;
+  folder = handle;
+  folderOwner = account;
+  return handle;
 }
 
 async function findFile(id) {
-  const dir = await directory();
+  const account = HGStore.account;
+  const dir = await directory(account);
   if (!dir) return null;
-  const info = await localEpisode(HGStore.account, id);
+  const info = await localEpisode(account, id);
   if (!info) return null;
   for (const ext of ['mp4','ts']) {
     const filename = info.filename + '.' + ext;
@@ -45,9 +50,9 @@ async function findFile(id) {
       info.bytes = result.bytes;
       info.segments = result.segments;
       delete info.pending;
-      await localEpisode(HGStore.account, id, info);
+      await localEpisode(account, id, info);
     }
-    if (file.size === info.bytes) return { file, ...info };
+    if (HGStore.account === account && file.size === info.bytes) return { file, ...info };
   }
   return null;
 }
@@ -84,8 +89,11 @@ function setupDownload(button, status) {
   button.after(authorize);
   authorize.onclick = async () => {
     try {
+      const account = HGStore.account;
       const selected = await window.showDirectoryPicker({mode:'read'});
-      await localEpisode(HGStore.account, directoryKey, selected);
+      if (!account || account !== HGStore.account) return;
+      await localEpisode(account, directoryKey, selected);
+      folderOwner = account;
       folder = selected;
       refreshMarks();
       status.hidden = false;

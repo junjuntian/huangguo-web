@@ -83,7 +83,7 @@ pub fn elementary(bytes: &[u8], codec: &str) -> Vec<u8> {
     assert!(bytes.len().is_multiple_of(188), "truncated TS");
     let mut stream = Vec::new();
     let mut video = None;
-    for packet in bytes.chunks_exact(188) {
+    for packet in bytes.as_chunks::<188>().0 {
         assert_eq!(packet[0], 0x47);
         if packet[3] & 16 == 0 {
             continue;

@@ -106,18 +106,25 @@ impl Policy {
         }
         let hosts = cfg["allowedMediaHosts"]
             .as_array()
-            .ok_or(DENY)?
+            .map(Vec::as_slice)
+            .unwrap_or_default()
             .iter()
             .filter_map(|h| h.as_str())
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|h| !h.is_empty())
             .collect::<Vec<_>>();
-        if hosts.is_empty() || cfg["adapter"] == "official-link" {
+        let granted = if cfg["adapter"] == "hkdoll" {
+            pages::issued(cfg)
+        } else {
+            vec![]
+        };
+        if cfg["adapter"] == "official-link" {
             return Err(DENY);
         }
-        let base = parse(&format!("https://{}/", hosts[0]))?;
+        let first = hosts.first().or_else(|| granted.first()).ok_or(DENY)?;
+        let base = parse(&format!("https://{first}/"))?;
         Ok(Self {
-            session_cfg: if cfg["adapter"] == "youzi" {
+            session_cfg: if matches!(string(&cfg["adapter"]), "youzi" | "hkdoll") {
                 cfg.clone()
             } else {
                 V::Null
@@ -133,6 +140,20 @@ impl Policy {
     }
     pub fn check(&self, u: &Url) -> Net<()> {
         let host = u.domain().ok_or(DENY)?;
+        if self.session_cfg["adapter"] == "hkdoll" {
+            if u.scheme() != "https" {
+                return Err(DENY);
+            }
+            if pages::issued(&self.session_cfg)
+                .iter()
+                .any(|name| name == host)
+            {
+                return Ok(());
+            }
+            if self.hosts.is_empty() {
+                return Err(DENY);
+            }
+        }
         if self.hosts.is_empty() {
             if u.origin() != self.base.origin() {
                 return Err(DENY);
@@ -217,12 +238,15 @@ impl Transport {
         let mut url = parse(target)?;
         for _ in 0..=4 {
             p.check(&url)?;
+
             let client = self.client(&url).await?;
             #[cfg(test)]
             let endpoint = if let Some(local) = self.local
                 && url.domain().is_some_and(|h| h.ends_with(".invalid"))
             {
                 let mut copy = url.clone();
+                // The pinned in-process test listener speaks plain HTTP only.
+                copy.set_scheme("http").map_err(|_| DENY)?;
                 copy.set_port(Some(local.port())).map_err(|_| DENY)?;
                 copy
             } else {
@@ -234,6 +258,10 @@ impl Transport {
                 .request(method.clone(), endpoint)
                 .header(hd::USER_AGENT, &p.ua)
                 .headers(headers.clone());
+            #[cfg(test)]
+            if self.local.is_some() && url.path() == "/timeout" {
+                req = req.timeout(Duration::from_millis(120));
+            }
             if let Some(cookie) = pages::session_header(&p.session_cfg, &url) {
                 req = req.header(hd::COOKIE, cookie);
             }

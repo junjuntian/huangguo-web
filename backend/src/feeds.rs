@@ -137,6 +137,9 @@ fn normalize(v: &V, c: &V, static_feed: bool) -> Option<V> {
         .try_fold(0u64, |t, s| t.checked_mul(60)?.checked_add(s.parse().ok()?))
         .unwrap_or(0);
     item["durationSec"] = json!(num(&v["durationSec"], seconds));
+    if v.is_array() && v[4].is_number() && seconds > 0 {
+        item["duration"] = json!(format!("{}:{:02}", seconds / 60, seconds % 60));
+    }
     if let Some(eps) = v["episodes"].as_array() {
         item["episodes"] = json!(eps)
     }

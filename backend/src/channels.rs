@@ -260,6 +260,43 @@ pub async fn handle(
     if !matches!(method, "GET" | "HEAD") {
         return Ok(json(405, json!({})));
     }
+    if sub == "health" {
+        let mut rows = vec![];
+        for c in all.iter().filter(|c| supported(c)) {
+            let t = std::time::Instant::now();
+            let a = Action {
+                kind: "list",
+                category: "all",
+                query: "",
+                page: 1,
+                size: 5,
+                id: "",
+                ep: "1",
+                source: "",
+            };
+            let attempt = async {
+                match string(&c["adapter"]) {
+                    "aggregate" => aggregate(net, all, c, &a, origin).await,
+                    "curated" => composite::curated(net, all, c, &a, origin).await,
+                    _ => single(net, c, &a).await,
+                }
+            };
+            let result = tokio::time::timeout(std::time::Duration::from_secs(10), attempt).await;
+            let count = result
+                .as_ref()
+                .ok()
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|v| v["items"].as_array())
+                .map_or(0, Vec::len);
+            let ok = count > 0 || c["adapter"] == "official-link";
+            rows.push(json!({"id":c["id"],"name":c["name"],"adapter":c["adapter"],"ok":ok,"latencyMs":t.elapsed().as_millis(),"count":count,"detail":if ok{"可访问"}else{"暂无可用内容"}}));
+        }
+        let ok = rows.iter().all(|r| r["ok"] == true);
+        return Ok(json(
+            if ok { 200 } else { 502 },
+            json!({"ok":ok,"channels":rows}),
+        ));
+    }
     if sub.is_empty() || sub == "channels" {
         return Ok(json(
             200,
@@ -350,7 +387,17 @@ pub async fn handle(
                 json!({"channel":cid,"channelName":name,"data":data}),
             ))
         }
-        "play" => Ok(json(200, play_response(c, id, ep, &data, origin, all)?)),
+        "play" => {
+            let mut payload = play_response(c, id, ep, &data, origin, all)?;
+            if let Some(m) = meter.as_ref() {
+                payload["downloadToken"] = json!(downloads::issue(
+                    &m.user,
+                    data["proxyChannelId"].as_str().unwrap_or(cid),
+                    string(&data["url"])
+                ));
+            }
+            Ok(json(200, payload))
+        }
         _ => Err(MISSING),
     }
 }

@@ -128,14 +128,56 @@ pub(super) async fn fixture(c: &V, closed: Arc<AtomicUsize>) -> Transport {
                     }
                     let first_line = head.lines().next().unwrap();
                     let target = first_line.split_whitespace().nth(1).unwrap();
+                    if target == "/1/clip.mp4" && BROWSER_NET.get().is_some() {
+                        let Ok(bytes) = std::fs::read("backend/target/demo4.mp4") else {
+                            return;
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&bytes).await;
+                        return;
+                    }
                     let mut mime = "application/json";
                     let mut status = "200 OK";
                     let mut more = "";
                     let mut content = String::new();
+                    if target == "/test.cbc" {
+                        use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+                        let data = [b'G'; 376];
+                        let body = cbc::Encryptor::<aes::Aes128>::new(
+                            &[b'k'; 16].into(),
+                            &12u128.to_be_bytes().into(),
+                        )
+                        .encrypt_padded_vec_mut::<Pkcs7>(&data);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(&body).await;
+                        return;
+                    }
                     match target{
+ "/vodkey"=>content="k".repeat(16),
+ "/encrypted.m3u8"=>content="#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:12\n#EXT-X-KEY:METHOD=AES-128,URI=\"vodkey\"\n#EXTINF:1,\ntest.cbc\n#EXT-X-ENDLIST".into(),
+ "/split.m3u8"=>content="#EXTM3U\n#EXT-X-MAP:URI=\"demo.mp4\"\n#EXTINF:1,\ninit.m4s\n#EXT-X-ENDLIST".into(),
+ "/init.m4s"=>content="0000moofpart".into(),
+ "/master.m3u8"=>content="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=10000\ndemo.m3u8".into(),
+ "/partial"=>{let _=sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n0000ftyp").await;let _=sock.write_all(&[1;300]).await;return;}
+
+ "/video/12.html"=>content=string(&c["offlinePage"]).into(),
+ "/granted.mp4"=>{mime="video/mp4";content="0000ftypoffline".into()}
+ "/granted-next"=>{status="302 Found";more="Location: https://granted.invalid/granted.mp4\r\n"}
+ "/other-hop"=>{status="302 Found";more="Location: https://other.invalid/granted.mp4\r\n"}
  "/redirect"=>{status="302 Found";more="Location: /next\r\n";}
  "/next"=>{status="307 Temporary Redirect";more="Location: http://no.invalid/clip\r\n";}
  "/loop"=>{status="301 Moved Permanently";more="Location: /loop\r\n";}
+ "/demo.mp4"=>content="0000ftypdemo000000000000".into(),
+ "/demo.m3u8"=>content="#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST".into(),
+ "/part.ts"=>content=format!("G{}","a".repeat(187)).repeat(2),
  "/local"=>{status="302 Found";more="Location: http://127.0.0.1/\r\n";}
  "/deny"=>{status="403 Forbidden";content="private upstream details".into()}
  "/fail"=>{status="503 Service Unavailable";content="private error".into()}
@@ -148,16 +190,19 @@ pub(super) async fn fixture(c: &V, closed: Arc<AtomicUsize>) -> Transport {
  "/list"=>{status="302 Found";more="Location: /v/base.m3u8\r\n";}
  "/v/base.m3u8"=>{mime="application/vnd.apple.mpegurl";content="#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"../key\"\n#EXTINF:5,\nfilm.ts?x=2&y=3\n#EXT-X-ENDLIST".into()}
  "/unsafe"=>{content="#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://no.invalid/key\"\n".into()}
- "/live"=>{
+ "/timeout"=>{tokio::time::sleep(Duration::from_secs(1)).await;return;}
+"/live"|"/interrupt"=>{
  let _=sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 900000000\r\n\r\n12345678").await;
+
  if matches!(timeout(Duration::from_secs(3),sock.read(&mut [0u8;1])).await,Ok(Ok(0)|Err(_))){closed.fetch_add(1,Ordering::Relaxed);}
  return
  }
  "/api/videos/22"=>content=json!({"data":{"id":22,"title":"日出","episodes":[{"ep_num":1,"duration":10},{"ep_num":2,"duration":4}]}}).to_string(),
  "/api/topics"=>content=json!({"data":{"items":[{"title":"户外","slug":"outside","video_count":2}]}}).to_string(),
- "/api/ranks/hot?page=1&size=10"=>content=json!({"data":{"items":[{"video_id":22,"title":"日出","rank":1}]}}).to_string(),
- p if p.starts_with("/api/videos/category/")||p.starts_with("/api/search?keyword=")=>{
- content=json!({"data":{"items":[{"title":"蓝天","id":2},{"title":"hide","id":3,"tags":["BL"]}],"pagination":{"pages":6,"page":1,"total":12,"size":12}}}).to_string()
+ p if p.starts_with("/api/ranks/hot?page=1&size=")=>content=json!({"data":{"items":[{"video_id":2,"id":2,"title":"Demo Sky","rank":1}],"pagination":{"pages":1,"page":1,"total":1,"size":12}}}).to_string(),
+ p if p.starts_with("/api/search?keyword=")=>content=json!({"data":{"items":[{"id":2,"title":"蓝天"}]}}).to_string(),
+p if p.starts_with("/api/videos/category/")=>{
+ content=json!({"data":{"items":[{"title":"Demo Sky","video_id":2,"id":2,"rank":1},{"title":"hide","id":3,"tags":["BL"]}],"pagination":{"pages":6,"page":1,"total":12,"size":12}}}).to_string()
  }
  "/feed"=>content=json!({"items":[{"id":"s","title":"日出","playUrl":format!("{HOME}/clip.mp4")}],"pagecount":2,"total":3}).to_string(),
  "/api/v1/dramas/demo/episodes/2" if body!="{}"=>status="400 Bad Request",
@@ -390,7 +435,7 @@ async fn worker_calls() {
         let q = &query;
         async move {
             let uri: Uri = path.parse().unwrap();
-            let r = primary::api(svc, cfg, &uri, &HeaderMap::new(), q, "")
+            let r = primary::api(svc, cfg, &uri, &HeaderMap::new(), q, "", None)
                 .await
                 .unwrap();
             serde_json::from_slice::<V>(&bytes(r).await).unwrap()
@@ -420,6 +465,7 @@ async fn worker_calls() {
         &HeaderMap::new(),
         &direct,
         "",
+        None,
     )
     .await
     .unwrap();

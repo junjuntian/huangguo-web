@@ -157,6 +157,8 @@ pub fn address(headers: &HeaderMap) -> String {
 }
 pub fn scope(path: &str) -> bool {
     matches!(path, "/media" | "/raw" | "/hls.js" | "/api")
+        || path == "/api/download"
+        || path.starts_with("/api/download/")
         || (path.starts_with("/api/")
             && !["/api/library", "/api/admin", "/api/download"]
                 .iter()
@@ -182,6 +184,13 @@ pub async fn serve(
         user: user.clone(),
     });
     let net = Transport::default();
+    #[cfg(test)]
+    let net = super::BROWSER_NET.get().cloned().unwrap_or(net);
+    if path == "/api/download" || path.starts_with("/api/download/") {
+        return downloads::handle(net, path, method, h, body, meter.take().unwrap())
+            .await
+            .unwrap_or_else(|(code, _)| json(code, json!({})));
+    }
     let mut response = match dispatch(&net, uri, method, h, &mut meter).await {
         Ok(r) => r,
         Err((code, msg)) => json(code, json!({"error":msg})),
@@ -268,7 +277,18 @@ pub async fn dispatch(
             }
             Err(UNCONFIGURED)
         }
-        _ => primary::api(net, &main, uri, h, &q, &origin).await,
+        _ => {
+            primary::api(
+                net,
+                &main,
+                uri,
+                h,
+                &q,
+                &origin,
+                meter.as_ref().map(|m| &m.user),
+            )
+            .await
+        }
     }
 }
 pub fn unpad(key: &[u8], iv: &[u8], bytes: &[u8]) -> Net<Vec<u8>> {

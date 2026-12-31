@@ -300,7 +300,188 @@ pub async fn run(net: &Transport, c: &V, a: &Action<'_>) -> Net<V> {
                 .await?;
             session_play(net, c, &base, path, &html).await
         }
-        "play" => Err((501, "该播放适配器尚未完成审核")),
+        "play" => {
+            segment(a.id)?;
+            let html = net
+                .text(
+                    &format!("{base}/video/{}.html", a.id),
+                    &format!("{base}/"),
+                    None,
+                )
+                .await?;
+            authorized_stream(c, &html)
+        }
         _ => Err(MISSING),
     }
+}
+
+use sha2::Digest as _;
+struct Grant {
+    scope: String,
+    domain: String,
+    issued: Instant,
+}
+static GRANTS: LazyLock<Mutex<Vec<Grant>>> = LazyLock::new(Mutex::default);
+pub fn issued(cfg: &V) -> Vec<String> {
+    let mut grants = GRANTS.lock().unwrap();
+    grants.retain(|x| x.issued.elapsed().as_secs() < 7200);
+    grants
+        .iter()
+        .filter(|x| x.scope == hex::encode(sha2::Sha256::digest(cfg.to_string())))
+        .map(|x| x.domain.clone())
+        .collect()
+}
+
+fn unpack(value: &str, width: usize, embed: bool) -> Net<V> {
+    use md5::{Digest, Md5};
+    if !value.is_ascii() || value.len() <= width {
+        return Err(BAD);
+    }
+    let (data, tail) = value.split_at(value.len() - width);
+    let key = if embed {
+        hex::encode(Md5::digest(tail.as_bytes()))[8..24]
+            .chars()
+            .rev()
+            .collect::<String>()
+    } else {
+        tail.to_owned()
+    };
+    let mut bytes = hex::decode(data).map_err(|_| BAD)?;
+    for (b, k) in bytes.iter_mut().zip(key.bytes().cycle()) {
+        *b ^= k
+    }
+    serde_json::from_slice(&bytes).map_err(|_| BAD)
+}
+
+fn authorized_stream(cfg: &V, html: &str) -> Net<V> {
+    let params = group(r#"var\s+__PAGE__PARAMS__\s*=\s*"([^"]+)""#, html);
+    let loader = unpack(&params, 32, false)?;
+    let token = string(&loader["player"]["embedUrl"])
+        .split_once("?token=")
+        .ok_or(BAD)?
+        .1
+        .split('&')
+        .next()
+        .ok_or(BAD)?;
+    let data = unpack(token, 10, true)?;
+    let stream = string(&data["stream"]).trim();
+    let target = parse(stream)?;
+    if target.scheme() != "https" {
+        return Err(DENY);
+    }
+    let domain = target.domain().ok_or(DENY)?.to_owned();
+    let scope = hex::encode(sha2::Sha256::digest(cfg.to_string()));
+    let mut grants = GRANTS.lock().unwrap();
+    grants.retain(|g| {
+        g.issued.elapsed().as_secs() < 7200 && !(g.scope == scope && g.domain == domain)
+    });
+    if grants.len() >= 200 {
+        grants.remove(0);
+    }
+    grants.push(Grant {
+        scope,
+        domain,
+        issued: Instant::now(),
+    });
+    Ok(json!({"url":stream,"preferProxy":false}))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn signed_host_lifetime() {
+    use md5::{Digest, Md5};
+    fn pack(v: V, suffix: &str, key: &str) -> String {
+        let encoded: Vec<_> = v
+            .to_string()
+            .bytes()
+            .zip(key.bytes().cycle())
+            .map(|(b, k)| b ^ k)
+            .collect();
+        format!("{}{suffix}", hex::encode(encoded))
+    }
+    let mut cfg = json!({"adapter":"hkdoll","id":"fixture","allowedMediaHosts":["static.invalid"]});
+    let url = "https://granted.invalid/granted.mp4";
+    let tail = "0123456789";
+    let key = hex::encode(Md5::digest(tail.as_bytes()))[8..24]
+        .chars()
+        .rev()
+        .collect::<String>();
+    let token = pack(json!({"stream":url}), tail, &key);
+    let pad = "x".repeat(32);
+    let params = pack(
+        json!({"player":{"embedUrl":format!("/?token={token}")}}),
+        &pad,
+        &pad,
+    );
+    let page = format!("var __PAGE__PARAMS__ = \"{params}\"");
+    cfg["site"] = json!("https://site.invalid");
+    let mut stub = cfg.clone();
+    stub["offlinePage"] = json!(page);
+    let upstream = network_tests::fixture(&stub, Arc::default()).await;
+    let a = Action {
+        kind: "play",
+        category: "all",
+        query: "",
+        page: 1,
+        size: 1,
+        id: "12",
+        ep: "1",
+        source: "",
+    };
+    let target = parse(url).unwrap();
+    assert!(Policy::media(&cfg).unwrap().check(&target).is_err());
+    assert_eq!(
+        run(&upstream, &cfg, &a).await.unwrap()["preferProxy"],
+        false
+    );
+    let p = Policy::media(&cfg).unwrap();
+    p.check(&target).unwrap();
+    assert!(
+        p.check(&parse("http://granted.invalid/test").unwrap())
+            .is_err()
+    );
+    assert!(
+        p.check(&parse("https://unused.granted.invalid/test").unwrap())
+            .is_err()
+    );
+    let headers = HeaderMap::new();
+    let direct = upstream
+        .fetch(&p, url, Method::GET, headers.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(direct.status(), 200);
+    for (path, want) in [("granted-next", 200), ("other-hop", 403), ("loop", 502)] {
+        let result = proxy(
+            &upstream,
+            &cfg,
+            &format!("https://granted.invalid/{path}"),
+            "/proxy",
+            &headers,
+            false,
+            &mut None,
+        )
+        .await;
+        assert_eq!(
+            result
+                .map(|r| r.status().as_u16())
+                .unwrap_or_else(|(code, _)| code),
+            want
+        );
+    }
+    assert!(
+        p.check(&parse("https://other.invalid/media").unwrap())
+            .is_err()
+    );
+    assert!(authorized_stream(&cfg, "").is_err());
+    cfg["id"] = json!("unrelated");
+    assert!(Policy::media(&cfg).unwrap().check(&target).is_err());
+    cfg["id"] = json!("fixture");
+    GRANTS
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|g| g.domain == "granted.invalid")
+        .unwrap()
+        .issued -= std::time::Duration::from_secs(7201);
+    assert!(Policy::media(&cfg).unwrap().check(&target).is_err());
 }

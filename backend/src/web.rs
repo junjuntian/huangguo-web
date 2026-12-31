@@ -2,6 +2,7 @@ mod accounts;
 mod channels;
 mod chengguo;
 mod composite;
+mod downloads;
 mod feeds;
 mod library;
 mod media;
@@ -444,3 +445,26 @@ async fn start() {
 
 #[cfg(test)]
 mod network_tests;
+
+#[cfg(test)]
+static BROWSER_NET: std::sync::OnceLock<upstream::Transport> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "started by backend/browser.mjs with an isolated session"]
+async fn browser_server() {
+    assert_eq!(config("HOST", ""), "127.0.0.1");
+    let dir = std::fs::canonicalize(
+        config("AUTH_USERS_FILE", "")
+            .as_str()
+            .rsplit_once(std::path::MAIN_SEPARATOR)
+            .unwrap()
+            .0,
+    )
+    .unwrap();
+    assert!(dir.starts_with(std::fs::canonicalize("backend/target").unwrap()));
+    assert!(!config("AUTH_PASS", "").is_empty());
+    let fixture = network_tests::fixture(&network_tests::cfg(), Arc::default()).await;
+    assert!(BROWSER_NET.set(fixture).is_ok());
+    start().await
+}

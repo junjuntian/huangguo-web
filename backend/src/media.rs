@@ -102,9 +102,17 @@ pub fn host_list(raw: &str) -> V {
             .collect::<Vec<_>>()
     )
 }
+// The legacy defaults are provisioned locally, never inferred from a playback URL.
+fn primary_hosts(explicit: &str, file: &str) -> V {
+    if !explicit.trim().is_empty() || file.is_empty() {
+        return host_list(explicit);
+    }
+    host_list(&std::fs::read_to_string(file).unwrap_or_default())
+}
+
 pub fn main_config() -> V {
     let site = config("SITE_URL", "").trim_end_matches('/').to_string();
-    json!({"id":"main","name":"黄果","site":site,"allowedMediaHosts":host_list(&config("HG_PRIMARY_HOSTS","")),"referer":format!("{}/",site.trim_end_matches('/')),"userAgent":config("UPSTREAM_UA","Mozilla/5.0")})
+    json!({"id":"main","name":"黄果","site":site,"allowedMediaHosts":primary_hosts(&config("HG_PRIMARY_HOSTS",""), &config("HG_PRIMARY_HOSTS_FILE","")),"referer":format!("{}/",site.trim_end_matches('/')),"userAgent":config("UPSTREAM_UA","Mozilla/5.0")})
 }
 pub fn candidates() -> Net<Vec<V>> {
     let file = config("CUSTOM_CHANNELS_FILE", "");
@@ -466,4 +474,41 @@ async fn cover(net: &Transport, cfg: &V, target: &str) -> ResultHttp {
         "private, max-age=86400",
         data,
     ))
+}
+
+#[cfg(test)]
+mod primary_hosts_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_defaults_are_scoped_and_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hosts");
+        let file = path.to_str().unwrap();
+        let policy = |value: &str| {
+            Policy::media(&json!({"id":"main","allowedMediaHosts":primary_hosts(value,file)}))
+        };
+        assert!(policy("").is_err());
+        std::fs::write(&path, "a.invalid, b.invalid\n").unwrap();
+        let defaults = policy("").unwrap();
+        let check = |p: &Policy, url: &str| parse(url).and_then(|u| p.check(&u));
+        assert!(check(&defaults, "https://a.invalid/a.mp4").is_ok());
+        assert!(check(&defaults, "https://cdn.b.invalid/a.m3u8").is_ok());
+        for url in [
+            "https://evila.invalid/",
+            "https://a.invalid.evil.invalid/",
+            "https://a.invalid:8080/",
+            "http://127.0.0.1/",
+            "http://10.0.0.1/",
+            "http://169.254.169.254/",
+            "http://[::1]/",
+        ] {
+            assert!(check(&defaults, url).is_err());
+        }
+        let override_only = policy("custom.invalid").unwrap();
+        assert!(check(&override_only, "https://a.invalid/").is_err());
+        assert!(check(&override_only, "https://custom.invalid/").is_ok());
+        std::fs::write(&path, "  ").unwrap();
+        assert!(policy("").is_err());
+    }
 }

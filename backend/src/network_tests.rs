@@ -223,6 +223,7 @@ pub(super) async fn fixture(c: &V, closed: Arc<AtomicUsize>) -> Transport {
  "/partial"=>{let _=sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n0000ftyp").await;let _=sock.write_all(&[1;300]).await;return;}
 
  "/video/12.html"=>content=string(&c["offlinePage"]).into(),
+ "/dramas/cover-fixture/"=>content=r#"<title>Fixture</title><meta content="/poster.jpg" property="og:image"><a href="/dramas/cover-fixture/season-1/episode-1/">Episode</a>"#.into(),
  "/granted.mp4"=>{mime="video/mp4";content="0000ftypoffline".into()}
  "/granted-next"=>{status="302 Found";more="Location: https://granted.invalid/granted.mp4\r\n"}
  "/other-hop"=>{status="302 Found";more="Location: https://other.invalid/granted.mp4\r\n"}
@@ -377,6 +378,25 @@ async fn streaming() {
 }
 pub(super) async fn channel(net: &Transport, all: &[V], tail: &str, args: &str) -> Net<V> {
     channel_origin(net, all, tail, args, "").await
+}
+#[tokio::test]
+async fn youzi_detail_returns_cover_for_history_refresh() {
+    let cfg = json!({"id":"youzi-cover","adapter":"youzi","site":HOME,"proxyCover":true});
+    let net = fixture(&cfg, Arc::default()).await;
+    let result = channel_origin(
+        &net,
+        &[cfg],
+        "youzi-cover/detail/cover-fixture",
+        "",
+        "https://viewer.invalid",
+    )
+    .await
+    .unwrap();
+    assert!(
+        string(&result["data"]["cover"])
+            .starts_with("https://viewer.invalid/api/custom/youzi-cover/proxy?url=")
+    );
+    assert_eq!(result["data"]["episodes"][0]["ep"], "1");
 }
 async fn channel_origin(
     net: &Transport,

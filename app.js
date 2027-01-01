@@ -195,6 +195,11 @@ const HGStore = (() => {
     }
     send('removeHistory', { vod_id: sid });
   }
+  function refreshHistoryCover(id, picture) {
+    if (!picture) return;
+    const old = historyList.find((x) => String(x.vod_id) === String(id));
+    if (old) saveProgress({ ...old, vod_pic: picture });
+  }
   function clearHistory() {
     historyList = [];
     episodes = {};
@@ -211,7 +216,7 @@ const HGStore = (() => {
 
   return {
     getFavorites, isFav, toggleFav, clearFavorites,
-    getHistory, getProgress, getWatchedEps, saveProgress, removeHistory, clearHistory,
+    getHistory, getProgress, getWatchedEps, saveProgress, refreshHistoryCover, removeHistory, clearHistory,
     get account() { return account; }, refresh, getSpeed, setSpeed
   };
 })();

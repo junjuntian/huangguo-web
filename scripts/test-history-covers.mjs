@@ -10,7 +10,7 @@ const context = vm.createContext({
   fetch: async (url, options = {}) => {
     assert.equal(url, '/api/library');
     if (options.method === 'POST') posts.push(JSON.parse(options.body));
-    return { ok: true, status: 200, json: async () => ({ account: 'fixture', favorites: [], history: [{ vod_id: id, vod_pic: '' }], episodes: { [JSON.stringify([id, '1'])]: { vod_id: id, ep: '1', time: 12, duration: 80 } } }) };
+    return { ok: true, status: 200, json: async () => ({ account: 'fixture', favorites: [], history: [{ vod_id: id, vod_pic: '', ep: '1', time: 12, duration: 80 }], episodes: { [JSON.stringify([id, '1'])]: { vod_id: id, ep: '1', time: 12, duration: 80 } } }) };
   }
 });
 vm.runInContext(fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8'), context);
@@ -28,11 +28,15 @@ assert.ok(!imgTag('/media?url=x', 'Main proxy').includes('data-src='));
 assert.ok(imgTag('https://upstream.invalid/encrypted.jpg', 'Legacy main').includes('data-src='));
 
 await HGStore.refresh();
-HGStore.saveProgress({ vod_id: id, ep: '1', time: 12, duration: 80, vod_pic: picture });
+HGStore.refreshHistoryCover(id, picture);
 await new Promise(setImmediate);
 assert.equal(posts.length, 1, 'replaying at the same time must repair an old empty cover');
 assert.equal(posts[0].item.vod_pic, picture);
 assert.equal(HGStore.getHistory()[0].vod_pic, picture);
+assert.equal(posts[0].item.ep,'1');
+assert.equal(posts[0].item.time,12);
+assert.equal(posts[0].item.duration,80);
+assert.ok(fs.readFileSync(new URL('../channel-play.html',import.meta.url),'utf8').includes("HGStore.refreshHistoryCover(DATA.compositeId, it.cover || '')"));
 HGStore.saveProgress({ vod_id: id, ep: '1', time: 13, duration: 80, vod_pic: '' });
 await new Promise(setImmediate);
 assert.equal(posts[1].item.vod_pic, picture, 'transient empty metadata must preserve a known cover');

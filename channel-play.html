@@ -117,7 +117,7 @@
 
 <script src="download.js?v=phase4local"></script>
 <script src="config.js?v=20261227a"></script>
-<script src="app.js?v=20270101hist1"></script>
+<script src="app.js?v=20270101hist2"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 let hlsPlayer = null;
@@ -528,6 +528,7 @@ async function init() {
     const it = res.data;
     DATA.chName = res.channelName || DATA.ch;
     DATA.item = it;
+    HGStore.refreshHistoryCover(DATA.compositeId, it.cover || '');
     DATA.episodes = Array.isArray(it.episodes) && it.episodes.length ? it.episodes : [{ ep: '1', title: '正片' }];
     DATA.lines = Array.isArray(it.lines) ? it.lines : [];
     renderLines();

@@ -145,6 +145,73 @@ fn card_image(block: &str, base: &str) -> String {
     }
     String::new()
 }
+fn detail_image(html: &str, base: &str) -> String {
+    let attr =
+        |tag: &str, name: &str| group(&format!(r#"(?i)\b{}\s*=\s*["']([^"']+)["']"#, name), tag);
+    for m in Regex::new(r"(?is)<meta\b[^>]*>").unwrap().find_iter(html) {
+        let tag = m.as_str();
+        let name = attr(tag, "property");
+        let name = if name.is_empty() {
+            attr(tag, "name")
+        } else {
+            name
+        };
+        if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "og:image" | "twitter:image" | "twitter:image:src"
+        ) && !attr(tag, "content").is_empty()
+            && let Ok(url) = absolute(base, &attr(tag, "content"))
+        {
+            return url;
+        }
+    }
+    for m in Regex::new(r"(?is)<img\b[^>]*>").unwrap().find_iter(html) {
+        if attr(m.as_str(), "class")
+            .split_whitespace()
+            .any(|x| matches!(x, "series-poster-image" | "drama-poster-image"))
+        {
+            let url = card_image(m.as_str(), base);
+            if !url.is_empty() {
+                return url;
+            }
+        }
+    }
+    for m in Regex::new(r"(?is)<video\b[^>]*>").unwrap().find_iter(html) {
+        let raw = attr(m.as_str(), "poster");
+        if !raw.is_empty()
+            && let Ok(url) = absolute(base, &raw)
+        {
+            return url;
+        }
+    }
+    String::new()
+}
+#[test]
+fn detail_cover_uses_metadata_then_series_poster() {
+    let base = "https://site.invalid/";
+    assert_eq!(
+        detail_image(
+            r#"<meta property="og:image:width" content="1200"><meta content="/poster.jpg?a=1&amp;b=2" property="og:image">"#,
+            base
+        ),
+        "https://site.invalid/poster.jpg?a=1&b=2"
+    );
+    assert_eq!(
+        detail_image(
+            r#"<img src="/logo.png"><img class="series-poster-image" src="/series.webp">"#,
+            base
+        ),
+        "https://site.invalid/series.webp"
+    );
+    assert_eq!(
+        detail_image(
+            r#"<meta property="og:image" content="http://127.0.0.1/x"><video poster="/fallback.jpg">"#,
+            base
+        ),
+        "https://site.invalid/fallback.jpg"
+    );
+    assert_eq!(detail_image("<img src='/logo.png'>", base), "");
+}
 #[test]
 fn lazy_image_before_placeholder() {
     let base = "https://site.invalid/";
@@ -215,7 +282,11 @@ async fn detail(net: &Transport, base: &str, c: &V, id: &str, short: bool) -> Ne
         .await?;
     let title = group(r"(?is)<(?:h1|title)[^>]*>([^<]+)", &html);
     let title = title.split('｜').next().unwrap_or(id).trim();
-    let mut row = metadata(id, if title.is_empty() { id } else { title }, "");
+    let mut row = metadata(
+        id,
+        if title.is_empty() { id } else { title },
+        &detail_image(&html, base),
+    );
     if blocked(&row, c) {
         return Err(MISSING);
     }

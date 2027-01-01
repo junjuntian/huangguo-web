@@ -313,7 +313,14 @@ impl Job {
         if sources.is_empty() {
             return Err(UNCONFIGURED);
         }
-        let options = json!({"targetCount":max,"sources":sources.iter().map(|c|c["id"].clone()).collect::<Vec<_>>()});
+        let mut normalized = json!({"targetCount":max,"sources":sources.iter().map(|c|c["id"].clone()).collect::<Vec<_>>()});
+        if options["maxCandidates"].is_number() {
+            normalized["maxCandidates"] = json!(num(&options["maxCandidates"], max).clamp(1, max));
+        }
+        if options["concurrency"].is_number() {
+            normalized["concurrency"] = json!(num(&options["concurrency"], 2).clamp(1, 2));
+        }
+        let options = normalized;
         let stamp = hex::encode(Sha256::digest(json!(sources).to_string()));
         let mut checkpoint = if resume {
             if old["fingerprint"] != stamp || old["options"] != options || !old["queue"].is_array()
@@ -328,7 +335,8 @@ impl Job {
         checkpoint["status"]["finishedAt"] = V::Null;
         checkpoint["status"]["error"] = json!("");
         let collected = num(&checkpoint["sourceIndex"], 0) >= sources.len() as u64
-            || checkpoint["queue"].as_array().map_or(0, Vec::len) >= max as usize;
+            || checkpoint["queue"].as_array().map_or(0, Vec::len)
+                >= num(&options["maxCandidates"], max) as usize;
         checkpoint["status"]["phase"] = json!(if collected { "probing" } else { "collecting" });
         if !doc["actorRules"].is_object() {
             if !doc["actorRules"].is_null() {
@@ -351,7 +359,10 @@ impl Job {
         Ok(())
     }
     async fn gather(&mut self, net: &Transport) -> Net<()> {
-        let limit = num(&self.checkpoint["options"]["targetCount"], 0) as usize;
+        let limit = num(
+            &self.checkpoint["options"]["maxCandidates"],
+            num(&self.checkpoint["options"]["targetCount"], 0),
+        ) as usize;
         let quota = limit.div_ceil(self.sources.len());
         let mut seen: HashSet<String> = self.checkpoint["queue"]
             .as_array()
@@ -365,6 +376,7 @@ impl Job {
             let page = num(&self.checkpoint["page"], 1);
             let result = collect_one(net, c, "all", page).await;
             let mut added = 0;
+            let mut quota_reached = false;
             if let Ok(ref rows) = result {
                 let previous = self.checkpoint["queue"]
                     .as_array()
@@ -386,12 +398,14 @@ impl Job {
                         added += 1
                     }
                 }
+                quota_reached = previous + added >= quota;
             }
             self.checkpoint["status"]["collected"] = json!(seen.len());
             if result.is_err() {
                 count(&mut self.checkpoint["status"], "sourceErrors");
             }
-            if (added == 0 && page >= 3)
+            if quota_reached
+                || (added == 0 && page >= 3)
                 || page >= 64
                 || result
                     .as_ref()
@@ -423,7 +437,13 @@ impl Job {
                 break;
             }
             let mut workers = JoinSet::new();
-            let batch = input[pos..].iter().take(2).cloned().collect::<Vec<_>>();
+            let concurrency =
+                num(&self.checkpoint["options"]["concurrency"], 2).clamp(1, 2) as usize;
+            let batch = input[pos..]
+                .iter()
+                .take(concurrency)
+                .cloned()
+                .collect::<Vec<_>>();
             self.checkpoint["status"]["currentTitle"] = batch[0]["title"].clone();
             snapshot(&self.checkpoint["status"]);
             for (index, r) in batch.iter().enumerate() {
@@ -635,6 +655,23 @@ mod tests {
     }
     fn source_cfg() -> V {
         json!({"adapter":"static-json","id":"fixture","name":"sample","inlineItems":[["1","Sample recording"]],"mediaBase":"http://mock.invalid","allowedMediaHosts":["mock.invalid"],"playTemplate":"http://mock.invalid/probe5.m3u8"})
+    }
+    #[tokio::test]
+    async fn bounded_micro_scan_preserves_target_and_limits_collection() {
+        let root = tempfile::tempdir().unwrap();
+        let mut c = source_cfg();
+        c["inlineItems"] = json!([
+            ["1", "First recording"],
+            ["2", "Second recording"],
+            ["3", "Third recording"]
+        ]);
+        let options = json!({"targetCount":2378,"maxCandidates":2,"concurrency":1,"sources":["fixture"],"resume":false});
+        let mut job = Job::restore_local(&options, &[c], paths_at(root.path())).unwrap();
+        job.gather(&Transport::default()).await.unwrap();
+        assert_eq!(job.checkpoint["queue"].as_array().unwrap().len(), 2);
+        assert_eq!(job.checkpoint["status"]["targetCount"], 2378);
+        assert_eq!(job.checkpoint["status"]["phase"], "probing");
+        assert_eq!(job.checkpoint["options"]["concurrency"], 1);
     }
     fn paths_at(p: &Path) -> (PathBuf, PathBuf, PathBuf) {
         (

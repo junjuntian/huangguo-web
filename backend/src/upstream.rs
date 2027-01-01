@@ -418,6 +418,13 @@ pub async fn proxy(
     head: bool,
     meter: &mut Option<Meter>,
 ) -> ResultHttp {
+    if fruit::is_cover(cfg, url) {
+        let mut response = media::cover(net, cfg, url).await?;
+        if head {
+            *response.body_mut() = Body::empty();
+        }
+        return Ok(response);
+    }
     let policy = Policy::media(cfg)?;
     let mut extra = HeaderMap::new();
     if let Some(v) = headers.get(hd::IF_RANGE) {

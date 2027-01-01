@@ -227,7 +227,7 @@ async fn listing(
             format!("/api/ranks/{name}?{page_args}"),
             format!("/ranks/{name}/"),
         ),
-        "topics" if key.is_empty() => ("/api/topics".into(), String::new()),
+        "topics" if key.is_empty() => (format!("/api/topics?{page_args}"), String::new()),
         "topics" => (String::new(), format!("/topics/{name}/")),
         "search" => (
             format!("/api/search?keyword={name}&{page_args}"),
@@ -254,9 +254,7 @@ async fn listing(
             return Err(e);
         }
         let doc = res.unwrap_or_default();
-        if let Some(rows) = doc["data"]["items"].as_array()
-            && (!rows.is_empty() || fallback.is_empty())
-        {
+        if let Some(rows) = doc["data"]["items"].as_array() {
             let mut items = vec![];
             for row in rows {
                 let mut entry = item(row, site, kind == "ranks");
@@ -268,8 +266,32 @@ async fn listing(
                 }
             }
             let p = &doc["data"]["pagination"];
+            // The fixed Top-N rank response exposes a type but no pagination;
+            // it ignores page/size. Slice that complete snapshot locally.
+            if kind == "ranks" && p.is_null() && doc["data"].get("type").is_some() {
+                let total = items.len() as u64;
+                let pages = total.div_ceil(size).max(1);
+                let list: Vec<_> = items
+                    .into_iter()
+                    .skip(((page_no - 1).saturating_mul(size)).min(usize::MAX as u64) as usize)
+                    .take(size as usize)
+                    .collect();
+                return Ok(
+                    json!({"list":list,"page":page_no,"pagecount":pages,"total":total,"limit":size,"source":"api"}),
+                );
+            }
+            // Some rank feeds cap the batch below the requested size and omit
+            // pagination entirely. Filtering must not turn that into EOF.
+            let pages = num(
+                &p["pages"],
+                if rows.is_empty() {
+                    page_no
+                } else {
+                    page_no.saturating_add(1)
+                },
+            );
             return Ok(
-                json!({"list":items,"page":num(&p["page"],page_no),"pagecount":num(&p["pages"],1),"total":num(&p["total"],rows.len()as u64),"limit":num(&p["size"],size),"source":"api"}),
+                json!({"list":items,"page":num(&p["page"],page_no),"pagecount":pages,"total":num(&p["total"],rows.len()as u64),"limit":num(&p["size"],size),"source":"api"}),
             );
         }
     }
@@ -286,11 +308,16 @@ async fn listing(
     }
     let html = page(net, site, &path).await?;
     let mut list = cards(&html, site, kind == "ranks");
+    let raw_count = list.len() as u64;
     list.retain(|r| !blocked(r, &V::Null));
-    let total = num(&json!(attr(&html, "data-panel-total")), list.len() as u64);
+    let total = num(&json!(attr(&html, "data-panel-total")), raw_count);
     let count = num(
         &json!(attr(&html, "data-pages")),
-        total.div_ceil(size).max(1),
+        if raw_count == 0 {
+            page_no
+        } else {
+            page_no.saturating_add(1).max(total.div_ceil(size))
+        },
     );
     list.truncate(size as usize);
     Ok(

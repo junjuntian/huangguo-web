@@ -467,7 +467,7 @@ fn image_type(data: &[u8]) -> Option<&'static str> {
         _ => None,
     }
 }
-async fn cover(net: &Transport, cfg: &V, target: &str) -> ResultHttp {
+pub(super) async fn cover(net: &Transport, cfg: &V, target: &str) -> ResultHttp {
     let mut copy = cfg.clone();
     if let Ok(site) = parse(string(&cfg["site"]))
         && let Some(host) = site.domain()

@@ -56,10 +56,10 @@ async function loadPage(reset) {
     const next = reset ? 1 : STATE.page + 1;
     const d = STATE.slug
       ? await api('/topics?slug=' + encodeURIComponent(STATE.slug) + '&page=' + next + '&size=' + PAGE_SIZE)
-      : await api('/topics?size=' + PAGE_SIZE);
+      : await api('/topics?page=' + next + '&size=' + PAGE_SIZE);
     const list = d.list || [];
     STATE.page = d.page || next;
-    STATE.pages = Math.max(d.pagecount || 1, list.length >= PAGE_SIZE ? STATE.page + 1 : STATE.page);
+    STATE.pages = Number(d.pagecount) > 0 ? Number(d.pagecount) : (list.length ? STATE.page + 1 : STATE.page);
     STATE.total = d.total || list.length;
     if (reset) grid.innerHTML = '';
     if (!list.length && reset) grid.innerHTML = '<div class="empty">暂无专题</div>';

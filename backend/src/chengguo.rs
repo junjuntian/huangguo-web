@@ -107,7 +107,7 @@ async fn call(net: &Transport, c: &V, path: &str, play: bool) -> Net<V> {
     Ok(result)
 }
 fn safe(policy: &Policy, s: &str) -> String {
-    if parse(s).is_ok_and(|u| policy.check(&u).is_ok()) {
+    if parse_media(s).is_ok_and(|u| policy.check(&u).is_ok()) {
         s.into()
     } else {
         String::new()
@@ -120,7 +120,9 @@ fn cover(c: &V, p: &Policy, row: &V) -> String {
     } else {
         (string(&cover["url"]), string(&cover["fallback_url"]))
     };
-    if !safe(p, raw).is_empty() {
+    // Validate the source syntax before translating encrypted covers; only the
+    // resulting public image host needs a grant in the channel policy.
+    if parse_media(raw).is_ok() {
         if cover["encrypted"] == true
             || c["encryptedCover"] == true
             || c["encryptedPicHosts"].as_array().is_some_and(|list| {
@@ -128,14 +130,16 @@ fn cover(c: &V, p: &Policy, row: &V) -> String {
                     .any(|v| parse(raw).is_ok_and(|u| u.domain() == v.as_str()))
             })
         {
-            if let Ok(mut u) = parse(raw)
+            if let Ok(mut u) = parse_media(raw)
                 && let Some(host) = c["plainPicHost"].as_str()
                 && u.set_host(Some(host)).is_ok()
+                && u.set_scheme("https").is_ok()
+                && u.set_port(None).is_ok()
             {
                 return safe(p, u.as_str());
             }
         } else {
-            return raw.into();
+            return safe(p, raw);
         }
     }
     if fallback.is_empty() {

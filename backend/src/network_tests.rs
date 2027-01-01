@@ -67,7 +67,7 @@ pub(super) fn rand_bytes<const N: usize>() -> [u8; N] {
     b
 }
 fn fixtures(path: &str) -> V {
-    let card = json!({"title":"晨光","slug":"demo","cover":{"encrypted":true,"url":"http://media.mock.invalid/pic.jpg"},"published_episode_count":2,"channel":{"name":"随拍"}});
+    let card = json!({"title":"晨光","slug":"demo","cover":{"encrypted":true,"url":"http://encrypted.other.invalid/pic.jpg"},"published_episode_count":2,"channel":{"name":"随拍"}});
     match path {
         "/api/v1/home" => {
             json!({"channel_sections":[{"code":"outdoor","name":"户外"}],"featured":{"items":[card]},"hot":{"items":[card]}})
@@ -128,6 +128,20 @@ pub(super) async fn fixture(c: &V, closed: Arc<AtomicUsize>) -> Transport {
                     }
                     let first_line = head.lines().next().unwrap();
                     let target = first_line.split_whitespace().nth(1).unwrap();
+                    if target == "/fruit-cover" {
+                        let body = cbc::Encryptor::<aes::Aes128>::new(
+                            &[b'k'; 16].into(),
+                            &[b'i'; 16].into(),
+                        )
+                        .encrypt_padded_vec_mut::<Pkcs7>(b"\x89PNG\r\n\x1a\nsynthetic-image");
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(&body).await;
+                        return;
+                    }
                     if target == "/1/clip.mp4" && BROWSER_NET.get().is_some() {
                         let Ok(bytes) = std::fs::read("backend/target/demo4.mp4") else {
                             return;
@@ -238,7 +252,11 @@ pub(super) async fn fixture(c: &V, closed: Arc<AtomicUsize>) -> Transport {
  return
  }
  "/api/videos/22"=>content=json!({"data":{"id":22,"title":"日出","episodes":[{"ep_num":1,"duration":10},{"ep_num":2,"duration":4}]}}).to_string(),
- "/api/topics"=>content=json!({"data":{"items":[{"title":"户外","slug":"outside","video_count":2}]}}).to_string(),
+ p if p.starts_with("/api/topics?page=2&size=")=>content=json!({"data":{"items":[{"title":"第二页","slug":"page-two","video_count":2}],"pagination":{"page":2,"pages":2}}}).to_string(),
+ p if p.starts_with("/api/topics?page=1&size=")=>content=json!({"data":{"items":[{"title":"户外","slug":"outside","video_count":2}]}}).to_string(),
+ p if p.starts_with("/api/ranks/hot?page=3&size=")=>content=json!({"data":{"items":[{"video_id":4,"title":"Third batch"},{"id":5,"title":"hidden","tags":["BL"]}]}}).to_string(),
+ p if p.starts_with("/api/ranks/hot?page=4&size=")=>content=json!({"data":{"items":[]}}).to_string(),
+ p if p.starts_with("/api/ranks/fixed?")=>content=json!({"data":{"type":"fixed","items":[{"video_id":1,"title":"First"},{"video_id":2,"title":"Second"}]}}).to_string(),
  p if p.starts_with("/api/ranks/hot?page=1&size=")=>content=json!({"data":{"items":[{"video_id":2,"id":2,"title":"Demo Sky","rank":1}],"pagination":{"pages":1,"page":1,"total":1,"size":12}}}).to_string(),
  p if p.starts_with("/api/search?keyword=")=>content=json!({"data":{"items":[{"id":2,"title":"蓝天"}]}}).to_string(),
 p if p.starts_with("/api/videos/category/")=>{
@@ -496,6 +514,58 @@ async fn worker_calls() {
     let detail = run("/api/detail/22").await;
     assert_eq!(detail["list"][0]["episodes"][1]["ep"], "2");
     assert_eq!(run("/api/search/demo").await["list"][0]["vod_name"], "蓝天");
+    for (page, id) in [(1, "1"), (2, "2"), (3, "")] {
+        let q = HashMap::from([
+            ("page".into(), page.to_string()),
+            ("size".into(), "1".into()),
+        ]);
+        let response = primary::api(
+            &net,
+            &c,
+            &"/api/ranks/fixed".parse().unwrap(),
+            &HeaderMap::new(),
+            &q,
+            "",
+            None,
+        )
+        .await
+        .unwrap();
+        let data: V = serde_json::from_slice(&bytes(response).await).unwrap();
+        assert_eq!(data["pagecount"], 2);
+        assert_eq!(data["total"], 2);
+        assert_eq!(string(&data["list"][0]["vod_id"]), id);
+    }
+    for (path, page, pages) in [
+        ("/api/ranks/hot", 3, 4),
+        ("/api/ranks/hot", 4, 4),
+        ("/api/topics", 2, 2),
+    ] {
+        let q = HashMap::from([
+            ("page".into(), page.to_string()),
+            ("size".into(), "50".into()),
+        ]);
+        let response = primary::api(
+            &net,
+            &c,
+            &path.parse().unwrap(),
+            &HeaderMap::new(),
+            &q,
+            "",
+            None,
+        )
+        .await
+        .unwrap();
+        let data: V = serde_json::from_slice(&bytes(response).await).unwrap();
+        assert_eq!(data["page"], page);
+        assert_eq!(data["pagecount"], pages);
+        assert_eq!(
+            data["list"].as_array().unwrap().len(),
+            usize::from(page != 4)
+        );
+        if path == "/api/topics" {
+            assert_eq!(data["list"][0]["vod_id"], "topic_page-two");
+        }
+    }
     let mut direct = media::Query::new();
     direct.insert("url".to_owned(), format!("{HOME}/clip.mp4"));
     let reply = primary::api(

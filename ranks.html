@@ -58,7 +58,7 @@ async function loadPage(reset) {
     const d = await api('/ranks/' + STATE.rank + '?page=' + next + '&size=' + PAGE_SIZE);
     const list = d.list || [];
     STATE.page = d.page || next;
-    STATE.pages = Math.max(d.pagecount || 1, list.length >= PAGE_SIZE ? STATE.page + 1 : STATE.page);
+    STATE.pages = Number(d.pagecount) > 0 ? Number(d.pagecount) : (list.length ? STATE.page + 1 : STATE.page);
     STATE.total = d.total || list.length;
     if (reset) grid.innerHTML = '';
     if (!list.length && reset) grid.innerHTML = '<div class="empty">本页暂无内容</div>';

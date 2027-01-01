@@ -137,13 +137,16 @@ static COVERS: LazyLock<Mutex<HashMap<[u8; 32], Instant>>> = LazyLock::new(Mutex
 fn cover_id(c: &V, url: &str) -> [u8; 32] {
     Sha256::digest(format!("{c}\n{url}")).into()
 }
+pub fn is_cover(c: &V, url: &str) -> bool {
+    c["adapter"] == "yeguo"
+        && COVERS
+            .lock()
+            .unwrap()
+            .get(&cover_id(c, url))
+            .is_some_and(|v| v.elapsed() < Duration::from_secs(3600))
+}
 pub fn image(c: &V, url: &str, bytes: Vec<u8>) -> Net<Vec<u8>> {
-    if !COVERS
-        .lock()
-        .unwrap()
-        .get(&cover_id(c, url))
-        .is_some_and(|v| v.elapsed() < Duration::from_secs(3600))
-    {
+    if !is_cover(c, url) {
         return Err(DENY);
     }
     let p = profile(c)?;
@@ -165,7 +168,9 @@ fn normalize(c: &V, row: &V) -> Option<V> {
     }
     let link = string(&row["cover"]);
     let cover = if link.is_empty() {
-        string(&row["share_cover"])
+        row["social_cover"]
+            .as_str()
+            .unwrap_or(string(&row["share_cover"]))
     } else {
         link
     };
@@ -339,6 +344,33 @@ pub async fn run(net: &Transport, c: &V, a: &Action<'_>) -> Net<V> {
 mod tests {
     use super::*;
     use network_tests::{HOME, fixture};
+    #[tokio::test]
+    async fn issued_cover_proxy_decrypts_instead_of_streaming_ciphertext() {
+        let c = json!({"id":"fruit-image","adapter":"yeguo","allowedMediaHosts":["mock.invalid"],"profile":{"appParams":{},"signKey":"test","apiKey":"test","apiIv":"test","imageKey":STANDARD.encode([b'k';16]),"imageIv":STANDARD.encode([b'i';16])}});
+        let url = format!("{HOME}/fruit-cover");
+        assert!(!is_cover(&c, &url));
+        normalize(&c, &json!({"id":1,"title":"Cover","cover":url})).unwrap();
+        let net = fixture(&c, Arc::default()).await;
+        let response = proxy(
+            &net,
+            &c,
+            &url,
+            "/proxy",
+            &HeaderMap::new(),
+            false,
+            &mut None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(
+            network_tests::bytes(response).await,
+            b"\x89PNG\r\n\x1a\nsynthetic-image"
+        );
+        assert!(!is_cover(&c, "https://other.invalid/image"));
+        assert!(image(&c, "https://other.invalid/image", vec![]).is_err());
+    }
     async fn verify(v: V) {
         let net = fixture(&v, Arc::default()).await;
         let c = json!({"id":"fruit","name":"sample","adapter":"yeguo","site":HOME,"allowedMediaHosts":["cdn.invalid"],"profile":v["profile"]});

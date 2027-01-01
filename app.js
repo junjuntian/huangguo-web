@@ -166,7 +166,9 @@ const HGStore = (() => {
 
     const key = JSON.stringify([sid, ep]);
     const previous = episodes[key];
-    if (previous && previous.time === time && previous.duration === duration) return;
+    const oldHistory = historyList.find((x) => String(x.vod_id) === sid);
+    const picture = entry.vod_pic || entry.pic || (oldHistory && oldHistory.vod_pic) || '';
+    if (previous && previous.time === time && previous.duration === duration && oldHistory && oldHistory.vod_pic === picture) return;
     episodes[key] = { vod_id: sid, ep, time, duration, updatedAt: Date.now() };
 
     // 观看历史列表
@@ -174,7 +176,7 @@ const HGStore = (() => {
     list.unshift({
       vod_id: sid,
       vod_name: entry.vod_name || entry.name || sid,
-      vod_pic: entry.vod_pic || entry.pic || '',
+      vod_pic: picture,
       vod_remarks: entry.vod_remarks || entry.remarks || '',
       vod_score: entry.vod_score || entry.score || '',
       ep,
@@ -273,12 +275,17 @@ async function signHeaders(pathWithQuery) {
 function mediaUrl(p) {
   if (!p) return '';
   if (/^https?:\/\//i.test(p)) return p;
+  if (/^\/(?:api\/custom\/|media(?:\?|$)|raw(?:\?|$))/.test(p)) return WORKER + p;
   if (p.charAt(0) === '/') return SITE + p;
   return p;
 }
 
-function imgTag(url, alt, cls) {
+function imgTag(url, alt, cls, plain) {
   const real = mediaUrl(url);
+  const path = real.replace(/^https?:\/\/[^/]+/i, '');
+  if (real && (plain || /^\/(?:api\/custom\/[^/?]+\/proxy|media)(?:\?|$)/.test(path))) {
+    return '<img src="' + esc(real) + '"' + (cls ? ' class="' + cls + '"' : '') + ' loading="lazy" alt="' + esc(alt || '') + '">';
+  }
   const ph = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="320"><rect width="240" height="320" fill="#1f1f1f"/></svg>'
   );
@@ -503,7 +510,7 @@ function cardHtml(x, opts) {
   const isTopic = /^topic_/.test(x.vod_id || '');
   const fav = !isTopic && HGStore.isFav(x.vod_id);
   const score = x.vod_score ? `<span class="badge-score">${esc(String(x.vod_score))}</span>` : '';
-  const pic = x.vod_pic ? imgTag(x.vod_pic, x.vod_name) : '<div class="cover-empty">HG</div>';
+  const pic = x.vod_pic ? imgTag(x.vod_pic, x.vod_name, '', /^custom:/.test(x.vod_id || '')) : '<div class="cover-empty">HG</div>';
   const favBtn = (!isTopic && !o.hideFav)
     ? `<button class="card-fav${fav ? ' active' : ''}" type="button" title="${fav ? '取消收藏' : '加入收藏'}" data-fav-id="${esc(x.vod_id)}">${fav ? '♥' : '♡'}</button>`
     : '';

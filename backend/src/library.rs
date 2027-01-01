@@ -137,3 +137,28 @@ fn retention_and_episode_order() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn external_cover_round_trip_and_replay_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = json!({"role":"user","username":"fixture","createdAt":"test"});
+    let account = hex::encode(Sha256::digest(identity(&user)));
+    let picture =
+        "https://viewer.invalid/api/custom/sample/proxy?url=https%3A%2F%2Fcdn.invalid%2Fimage.jpg";
+    for cover in ["", picture] {
+        let change = json!({"account":account,"action":"progress","item":{"vod_id":"custom:sample:one","ep":"1","time":12,"duration":80,"vod_pic":cover}});
+        assert_eq!(
+            request(dir.path(), &user, Some(change)).unwrap().status(),
+            200
+        );
+        let response = request(dir.path(), &user, None).unwrap();
+        let data: V = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data["history"][0]["vod_pic"], cover);
+        assert_eq!(data["history"].as_array().unwrap().len(), 1);
+    }
+}

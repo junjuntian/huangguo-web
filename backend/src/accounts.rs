@@ -28,6 +28,7 @@ fn verify(pass: &str, stored: &str) -> bool {
     }
     false
 }
+
 fn set_password(u: &mut V, p: &V) -> Result<String, (u16, &'static str)> {
     let mut password = string(p).to_owned();
     if password.is_empty() && (p.is_null() || p == "") {
@@ -183,17 +184,18 @@ impl Service {
             .insert("set-cookie", value.parse().unwrap());
     }
     pub fn login(&mut self, ip: &str, p: &V, size: usize) -> Result<V, (u16, &'static str)> {
-        let t = Utc::now().timestamp_millis();
-        if self.attempts.len() >= 8192 {
-            self.attempts.retain(|_, r| r.1 > t);
-        }
-        if self.attempts.len() >= 8192 && !self.attempts.contains_key(ip) {
-            return Err((429, "Too many attempts. Try again later."));
-        }
-        let rec = self.attempts.entry(ip.to_owned()).or_default();
-        if rec.0 == 0 && rec.1 > t {
-            return Err((429, "Too many attempts. Try again later."));
-        }
+        let file = login_guard::path(&self.file);
+        let ms = login_guard::duration_ms(&config("AUTH_LOGIN_BAN_SEC", "86400"));
+        login_guard::attempt(&file, ip, Utc::now().timestamp_millis(), ms, || {
+            self.authenticate(ip, p, size)
+        })
+    }
+    fn authenticate(
+        &mut self,
+        ip: &str,
+        p: &V,
+        size: usize,
+    ) -> Result<Option<V>, (u16, &'static str)> {
         let name = string(&p["username"]).trim();
         let pass = string(&p["password"]);
         let meta =
@@ -224,19 +226,12 @@ impl Service {
             }
         }
         if let Some(mut u) = found {
-            self.attempts.remove(ip);
             if !matches(&u, &self.admin) {
                 u["role"] = json!("user")
             }
-            return Ok(u);
+            return Ok(Some(u));
         }
-        let rec = self.attempts.get_mut(ip).unwrap();
-        rec.1 = t + 900000; // Bound retention of abandoned keys when the table fills.
-        rec.0 += 1;
-        if rec.0 >= 5 {
-            *rec = (0, t + 900000)
-        }
-        Err((401, "Invalid credentials"))
+        Ok(None)
     }
     pub fn manage(&mut self, path: &str, method: &str, p: &V) -> ResultHttp {
         let mut db = self.users().map_err(|_| (500, "读取失败"))?;
@@ -342,5 +337,51 @@ impl Service {
         result["user"] = public(u);
         save(&self.file, &db).map_err(|_| (500, "写入失败"))?;
         Ok(json(if creating { 201 } else { 200 }, result))
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    #[test]
+    fn service_success_clears_persisted_failure_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let password = hex::encode(random(16));
+        let mut service = Service {
+            admin: "fixture-admin".into(),
+            pass: password.clone(),
+            secret: hex::encode(random(32)),
+            ttl: 60,
+            file: dir.path().join("users.json"),
+            root: dir.path().into(),
+            meta: json!({}),
+            traffic: traffic::Traffic::new(dir.path().join("traffic.json")),
+        };
+        let ip = "198.18.0.252";
+        for _ in 0..4 {
+            assert_eq!(
+                service
+                    .login(ip, &json!({"username":"fixture-admin","password":""}), 20)
+                    .unwrap_err()
+                    .0,
+                401
+            );
+        }
+        assert_eq!(
+            service
+                .login(
+                    ip,
+                    &json!({"username":"fixture-admin","password":password}),
+                    20
+                )
+                .unwrap()["role"],
+            "admin"
+        );
+        assert!(
+            load(&login_guard::path(&service.file), V::Null).unwrap()["entries"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
     }
 }

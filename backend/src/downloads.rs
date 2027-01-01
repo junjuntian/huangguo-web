@@ -505,7 +505,6 @@ mod tests {
                 file: root.join("u"),
                 root: root.clone(),
                 meta: json!({}),
-                attempts: HashMap::new(),
                 traffic: traffic::Traffic::new(root.join("test.json")),
             })),
         };

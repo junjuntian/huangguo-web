@@ -9,6 +9,7 @@ mod downloads;
 mod feeds;
 mod fruit;
 mod library;
+mod login_guard;
 mod media;
 mod pages;
 #[cfg(test)]
@@ -112,7 +113,6 @@ struct Service {
     file: PathBuf,
     root: PathBuf,
     meta: V,
-    attempts: HashMap<String, (u32, i64)>,
     traffic: traffic::Traffic,
 }
 impl Service {
@@ -367,13 +367,7 @@ async fn handle(
     let Ok(data) = to_bytes(body, 32769).await else {
         return json(400, json!({"error":"请求格式无效"}));
     };
-    // As in the JS service, accept forwarding headers only behind a trusted proxy.
-    let ip = first(&parts.headers, "x-forwarded-for");
-    let ip = if ip.is_empty() {
-        addr.ip().to_string()
-    } else {
-        ip.to_owned()
-    };
+    let ip = login_guard::client_ip(addr, &parts.headers);
     let delay = parts.uri.path() == "/auth/login";
     let response = tokio::task::spawn_blocking(move || {
         state.lock().unwrap().serve(
@@ -399,6 +393,9 @@ fn config(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 fn main() {
+    if let Some(code) = login_guard::cli(&env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     tokio::runtime::Runtime::new().unwrap().block_on(start())
 }
 async fn start() {
@@ -447,7 +444,6 @@ async fn start() {
         file,
         root: env::current_dir().expect("serve from repository root"),
         meta: json!({}),
-        attempts: HashMap::new(),
         traffic,
     };
 

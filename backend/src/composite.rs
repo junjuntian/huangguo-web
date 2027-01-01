@@ -174,6 +174,10 @@ pub async fn resolve(
             continue;
         }
         if a.kind == "play" {
+            if let Err(e) = check_play(c, &v) {
+                last = e;
+                continue;
+            }
             v["proxyChannelId"] = json!(child);
             v["activeSource"] = json!(child);
             v["activeSourceName"] = c["name"].clone();

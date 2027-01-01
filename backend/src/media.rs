@@ -120,6 +120,9 @@ fn apply_defaults(row: &mut V, defaults: &V) {
     }
     for (key, value) in defaults.as_object().into_iter().flatten() {
         if key == "allowedMediaHosts" {
+            if row[key].is_null() {
+                row[key] = json!([]);
+            }
             if let Some(hosts) = row[key].as_array_mut() {
                 for host in value.as_array().into_iter().flatten() {
                     if host.is_string() && !hosts.contains(host) {
@@ -557,4 +560,7 @@ fn defaults_match_adapter_and_preserve_overrides() {
     assert_eq!(row["signKey"], "sample");
     assert_eq!(row["allowedMediaHosts"], json!(["a.invalid", "b.invalid"]));
     assert!(row["site"].is_null());
+    let mut missing = json!({"adapter":"sample"});
+    apply_defaults(&mut missing, &extra);
+    assert_eq!(missing["allowedMediaHosts"], json!(["b.invalid"]));
 }

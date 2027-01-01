@@ -31,7 +31,7 @@ pub fn proxy_path(prefix: &str, url: &str) -> String {
 }
 pub fn parse(s: &str) -> Net<Url> {
     let url = parse_media(s)?;
-    if url.port().is_some() {
+    if url.port().is_some() || url.domain().is_none() {
         return Err(DENY);
     }
     Ok(url)
@@ -50,8 +50,17 @@ pub fn parse_media(s: &str) -> Net<Url> {
     {
         return Err(DENY);
     }
-    let host = u.domain().ok_or(DENY)?;
-    if !host.contains('.')
+    let host = u.host_str().ok_or(DENY)?;
+    let literal = match u.host() {
+        Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+        _ => None,
+    };
+    if let Some(ip) = literal {
+        if !public(ip) {
+            return Err(DENY);
+        }
+    } else if !host.contains('.')
         || host.ends_with('.')
         || host.ends_with(".localhost")
         || host.ends_with(".local")
@@ -150,7 +159,28 @@ impl Policy {
         })
     }
     pub fn check(&self, u: &Url) -> Net<()> {
-        let host = u.domain().ok_or(DENY)?;
+        let host = u.host_str().ok_or(DENY)?;
+        if u.domain().is_none() {
+            // Literal addresses require an exact grant, never a suffix match.
+            parse_media(u.as_str())?;
+            if self.session_cfg["adapter"] == "hkdoll" && u.scheme() != "https" {
+                return Err(DENY);
+            }
+            let authority = if let Some(port) = u.port() {
+                if u.scheme() != "https" || port < 1024 {
+                    return Err(DENY);
+                }
+                format!("{host}:{port}")
+            } else {
+                host.to_string()
+            };
+            return self
+                .hosts
+                .iter()
+                .any(|h| h == &authority)
+                .then_some(())
+                .ok_or(DENY);
+        }
         if let Some(port) = u.port() {
             if u.scheme() == "https"
                 && port >= 1024
@@ -194,7 +224,7 @@ pub struct Payload {
 }
 impl Transport {
     async fn client(&self, url: &Url) -> Net<Client> {
-        let host = url.domain().ok_or(DENY)?;
+        let host = url.host_str().ok_or(DENY)?;
         let port = url.port_or_known_default().ok_or(DENY)?;
         #[cfg(test)]
         if self.local.is_some() && !host.ends_with(".invalid") {
@@ -204,8 +234,15 @@ impl Transport {
         let test_addr = self.local.filter(|_| host.ends_with(".invalid"));
         #[cfg(not(test))]
         let test_addr: Option<SocketAddr> = None;
+        let literal = match url.host() {
+            Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+            Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+            _ => None,
+        };
         let addrs: Vec<SocketAddr> = if let Some(addr) = test_addr {
             vec![addr]
+        } else if let Some(ip) = literal {
+            vec![SocketAddr::new(ip, port)]
         } else {
             tokio::time::timeout(
                 Duration::from_secs(4),
@@ -228,10 +265,13 @@ impl Transport {
         TLS.call_once(|| {
             let _ = rustls_rustcrypto::provider().install_default();
         });
-        Client::builder()
+        let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .resolve_to_addrs(host, addrs)
+            .no_proxy();
+        if literal.is_none() {
+            builder = builder.resolve_to_addrs(host, addrs);
+        }
+        builder
             .connect_timeout(Duration::from_secs(6))
             .read_timeout(Duration::from_secs(20))
             .build()
@@ -570,5 +610,38 @@ fn scoped_media_ports_and_mixed_hosts() {
             &p
         )
         .is_err()
+    );
+}
+
+#[tokio::test]
+async fn literal_media_needs_exact_public_authority() {
+    let cfg = json!({"allowedMediaHosts":["8.8.8.8:8443","127.0.0.1:8443","169.254.169.254:8443","[2606:4700:4700::1111]:8443"]});
+    let p = Policy::media(&cfg).unwrap();
+    let ok = |s: &str| parse_media(s).is_ok_and(|u| p.check(&u).is_ok());
+    assert!(ok("https://8.8.8.8:8443/cover.jpg"));
+    assert!(ok("https://[2606:4700:4700::1111]:8443/cover.jpg"));
+    for s in [
+        "http://8.8.8.8:8443/",
+        "https://8.8.8.8/",
+        "https://8.8.8.8:9443/",
+        "https://8.8.4.4:8443/",
+        "https://127.0.0.1:8443/",
+        "https://2130706433:8443/",
+        "https://0x7f000001:8443/",
+        "https://169.254.169.254:8443/",
+        "https://[::ffff:127.0.0.1]:8443/",
+    ] {
+        assert!(!ok(s), "{s}");
+    }
+    assert!(parse("https://8.8.8.8/").is_err());
+    let base = parse_media("https://8.8.8.8:8443/main.m3u8").unwrap();
+    assert!(manifest("#EXTM3U\nsegment.ts", &base, "/proxy", &p).is_ok());
+    let net = Transport::default();
+    // Building a literal-address client performs no DNS or network request.
+    assert!(net.client(&base).await.is_ok());
+    assert!(
+        net.client(&Url::parse("https://127.0.0.1:8443/").unwrap())
+            .await
+            .is_err()
     );
 }

@@ -370,6 +370,15 @@ async fn streaming() {
     .unwrap();
 }
 pub(super) async fn channel(net: &Transport, all: &[V], tail: &str, args: &str) -> Net<V> {
+    channel_origin(net, all, tail, args, "").await
+}
+async fn channel_origin(
+    net: &Transport,
+    all: &[V],
+    tail: &str,
+    args: &str,
+    origin: &str,
+) -> Net<V> {
     let query = url::form_urlencoded::parse(args.as_bytes())
         .into_owned()
         .collect();
@@ -379,12 +388,64 @@ pub(super) async fn channel(net: &Transport, all: &[V], tail: &str, args: &str) 
         &format!("/api/custom/{tail}"),
         &query,
         &HeaderMap::new(),
-        "",
+        origin,
         "GET",
         &mut None,
     )
     .await?;
     serde_json::from_slice(&bytes(r).await).map_err(|_| BAD)
+}
+#[tokio::test]
+async fn composite_preserves_child_covers_and_retries_denied_child() {
+    let net = Transport::default();
+    let all = [
+        json!({"id":"first","adapter":"static-json","proxyCover":true,"proxyMedia":true,"allowedMediaHosts":["pics.invalid"],"inlineItems":[{"id":"a","title":"Shared","cover":"https://pics.invalid/cover.jpg","playUrl":"https://ungranted.invalid/main.m3u8"}]}),
+        json!({"id":"second","adapter":"static-json","proxyCover":true,"proxyMedia":true,"allowedMediaHosts":["mock.invalid"],"inlineItems":[{"id":"b","title":"Shared","cover":"http://mock.invalid/other.jpg","playUrl":"http://mock.invalid/main.m3u8"}]}),
+        json!({"id":"mix-ownership","adapter":"aggregate","sources":["first","second"],"allowedMediaHosts":["ungranted.invalid"]}),
+    ];
+    let origin = "https://viewer.invalid";
+    let entries = channel_origin(&net, &all, "mix-ownership/list", "", origin)
+        .await
+        .unwrap();
+    let row = &entries["items"][0];
+    assert!(
+        string(&row["cover"]).starts_with("https://viewer.invalid/api/custom/first/proxy?url=")
+    );
+    let id = string(&row["id"]);
+    let detail = channel_origin(
+        &net,
+        &all,
+        &format!("mix-ownership/detail/{id}"),
+        "",
+        origin,
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail["data"]["cover"], row["cover"]);
+    let play = channel_origin(
+        &net,
+        &all,
+        "mix-ownership/play",
+        &format!("id={id}"),
+        origin,
+    )
+    .await
+    .unwrap();
+    assert_eq!(play["activeSource"], "second");
+    assert!(
+        string(&play["proxy"]).starts_with("https://viewer.invalid/api/custom/second/proxy?url=")
+    );
+    assert_eq!(
+        channel(
+            &net,
+            &all,
+            "mix-ownership/proxy",
+            "url=https%3A%2F%2Fungranted.invalid%2Fmain.m3u8"
+        )
+        .await
+        .unwrap_err(),
+        DENY
+    );
 }
 #[tokio::test]
 async fn series() {

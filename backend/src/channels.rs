@@ -146,15 +146,20 @@ pub(super) fn unwrap_id(id: &str) -> Net<[String; 2]> {
     serde_json::from_slice(&bytes).map_err(|_| MISSING)
 }
 pub(super) fn filter(data: &mut V, c: &V, origin: &str) {
+    // Composite adapters already rewrote each cover with its owning child and
+    // that child's effective defaults. Never authorize it as the aggregate.
+    let composite = matches!(string(&c["adapter"]), "aggregate" | "curated");
     for key in ["items", "related"] {
         if let Some(rows) = data[key].as_array_mut() {
             rows.retain(|row| !blocked(row, c));
             for r in rows {
-                rewrite(c, r, origin)
+                if !composite {
+                    rewrite(c, r, origin)
+                }
             }
         }
     }
-    if data["id"].is_string() {
+    if !composite && data["id"].is_string() {
         rewrite(c, data, origin)
     }
 }
@@ -224,10 +229,7 @@ async fn aggregate(net: &Transport, all: &[V], cfg: &V, a: &Action<'_>, origin: 
     let total = entries.len() as u64;
     Ok(listing(entries, a.page, a.size, total, max))
 }
-pub fn play_response(c: &V, id: &str, ep: &str, info: &V, origin: &str, channels: &[V]) -> Net<V> {
-    let channel = string(&c["id"]);
-    let target = info["proxyChannelId"].as_str().unwrap_or(channel);
-    let p = get(channels, target)?;
+pub(super) fn check_play(p: &V, info: &V) -> Net<()> {
     let url = string(&info["url"]);
     let parsed = parse_media(url)?;
     if matches!(
@@ -241,6 +243,14 @@ pub fn play_response(c: &V, id: &str, ep: &str, info: &V, origin: &str, channels
     } else if parsed.port().is_some() {
         return Err(DENY);
     }
+    Ok(())
+}
+pub fn play_response(c: &V, id: &str, ep: &str, info: &V, origin: &str, channels: &[V]) -> Net<V> {
+    let channel = string(&c["id"]);
+    let target = info["proxyChannelId"].as_str().unwrap_or(channel);
+    let p = get(channels, target)?;
+    check_play(p, info)?;
+    let url = string(&info["url"]);
     let prefix = format!("/api/custom/{target}/proxy");
     Ok(
         obj!({"channel":channel,"id":id,"ep":ep,"url":url,"proxy":format!("{origin}{}",proxy_path(&prefix,url)),"preferProxy":info["preferProxy"]==true,"duration":num(&info["duration"],0),"activeSource":info["activeSource"].as_str().unwrap_or(target),"activeSourceName":info["activeSourceName"].as_str().unwrap_or(string(&p["name"])),"lines":info["lines"].as_array().cloned().unwrap_or_default()}),

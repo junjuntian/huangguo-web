@@ -175,7 +175,7 @@ fn normalize(c: &V, row: &V) -> Option<V> {
         link
     };
     let mut out = metadata(&id, &title, "");
-    if let Ok(u) = parse(cover)
+    if let Ok(u) = parse_media(cover)
         && Policy::media(c).and_then(|p| p.check(&u)).is_ok()
     {
         let mut known = COVERS.lock().unwrap();
@@ -321,21 +321,20 @@ pub async fn run(net: &Transport, c: &V, a: &Action<'_>) -> Net<V> {
         .into_iter()
         .flatten()
         .map(|v| string(&v["url"]))
-        .find(|s| parse(s).is_ok())
+        .find(|s| parse_media(s).is_ok())
         .unwrap_or(string(&data["video_url"]));
     let policy = Policy::media(c)?;
     for link in [stream, string(&data["video_url_h265"])] {
-        if !link.starts_with("https://")
-            || !link
-                .split(['?', '#'])
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .ends_with(".m3u8")
+        if !link
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .ends_with(".m3u8")
         {
             continue;
         }
-        policy.check(&parse(link)?)?;
+        policy.check(&parse_media(link)?)?;
         return Ok(json!({"url":link,"preferProxy":true}));
     }
     Err(DENY)

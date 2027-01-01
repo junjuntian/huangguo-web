@@ -47,6 +47,7 @@ pub fn parse_media(s: &str) -> Net<Url> {
         || u.password().is_some()
         || u.fragment().is_some()
         || !matches!(u.scheme(), "https" | "http")
+        || u.port().is_some_and(|p| p < 1024 && !matches!(p, 80 | 443))
     {
         return Err(DENY);
     }
@@ -101,8 +102,7 @@ pub struct Transport {
 }
 pub struct Policy {
     pub session_cfg: V,
-    pub base: Url,
-    pub hosts: Vec<String>,
+    pub base: Option<Url>,
     pub referer: String,
     pub ua: String,
 }
@@ -111,46 +111,19 @@ impl Policy {
         let base = parse(raw)?;
         Ok(Self {
             session_cfg: V::Null,
-            base,
-            hosts: vec![],
+            base: Some(base),
             referer: String::new(),
             ua: config("UPSTREAM_UA", "Mozilla/5.0"),
         })
     }
     pub fn media(cfg: &V) -> Net<Self> {
-        if matches!(string(&cfg["adapter"]), "aggregate" | "curated") {
-            return Err(DENY);
-        }
-        let hosts = cfg["allowedMediaHosts"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|h| h.as_str())
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty())
-            .collect::<Vec<_>>();
-        let granted = if cfg["adapter"] == "hkdoll" {
-            pages::issued(cfg)
-        } else {
-            vec![]
-        };
-        if cfg["adapter"] == "official-link" {
-            return Err(DENY);
-        }
-        let base = hosts
-            .iter()
-            .chain(granted.iter())
-            .find_map(|h| parse_media(&format!("https://{h}/")).ok())
-            .ok_or(DENY)?;
         Ok(Self {
             session_cfg: if matches!(string(&cfg["adapter"]), "youzi" | "hkdoll") {
                 cfg.clone()
             } else {
                 V::Null
             },
-            base,
-            hosts,
+            base: None,
             referer: string(&cfg["referer"]).to_owned(),
             ua: cfg["userAgent"]
                 .as_str()
@@ -159,59 +132,14 @@ impl Policy {
         })
     }
     pub fn check(&self, u: &Url) -> Net<()> {
-        let host = u.host_str().ok_or(DENY)?;
-        if u.domain().is_none() {
-            // Literal addresses require an exact grant, never a suffix match.
-            parse_media(u.as_str())?;
-            if self.session_cfg["adapter"] == "hkdoll" && u.scheme() != "https" {
-                return Err(DENY);
-            }
-            let authority = if let Some(port) = u.port() {
-                if u.scheme() != "https" || port < 1024 {
-                    return Err(DENY);
-                }
-                format!("{host}:{port}")
-            } else {
-                host.to_string()
-            };
-            return self
-                .hosts
-                .iter()
-                .any(|h| h == &authority)
-                .then_some(())
-                .ok_or(DENY);
-        }
-        if let Some(port) = u.port() {
-            if u.scheme() == "https"
-                && port >= 1024
-                && self.hosts.iter().any(|v| v == &format!("{host}:{port}"))
-            {
-                return Ok(());
-            }
-            return Err(DENY);
-        }
-        if self.session_cfg["adapter"] == "hkdoll" {
-            if u.scheme() != "https" {
-                return Err(DENY);
-            }
-            if pages::issued(&self.session_cfg)
-                .iter()
-                .any(|name| name == host)
-            {
-                return Ok(());
-            }
-            if self.hosts.is_empty() {
-                return Err(DENY);
-            }
-        }
-        if self.hosts.is_empty() {
-            if u.origin() != self.base.origin() {
-                return Err(DENY);
-            }
-        } else if !self
-            .hosts
-            .iter()
-            .any(|h| host == h || host.strip_suffix(h).is_some_and(|s| s.ends_with('.')))
+        // Media routes are authenticated before dispatch. Every destination,
+        // including redirects and HLS references, still passes URL validation;
+        // Transport additionally rejects and pins non-public DNS answers.
+        parse_media(u.as_str())?;
+        if self
+            .base
+            .as_ref()
+            .is_some_and(|base| u.origin() != base.origin())
         {
             return Err(DENY);
         }
@@ -583,19 +511,19 @@ pub async fn proxy(
 }
 
 #[test]
-fn scoped_media_ports_and_mixed_hosts() {
+fn public_media_ports_and_api_origin_isolation() {
     let cfg = json!({"allowedMediaHosts":["127.0.0.1","cdn.invalid","edge.invalid:8443"]});
     let p = Policy::media(&cfg).unwrap();
     let ok = |s: &str| parse_media(s).is_ok_and(|u| p.check(&u).is_ok());
     assert!(ok("https://cdn.invalid/video.m3u8"));
     assert!(ok("https://edge.invalid:8443/video.m3u8"));
+    assert!(ok("http://unlisted.invalid:9443/video.m3u8"));
+    assert!(ok("https://other.edge.invalid:8443/video.m3u8"));
     assert!(parse("https://edge.invalid:8443/").is_err());
     for url in [
         "https://127.0.0.1/",
-        "https://cdn.invalid:8443/",
-        "https://edge.invalid:9443/",
-        "https://other.edge.invalid:8443/",
-        "http://edge.invalid:8443/",
+        "https://cdn.invalid:22/",
+        "http://edge.invalid:1023/",
         "https://169.254.169.254:8443/",
     ] {
         assert!(!ok(url));
@@ -609,22 +537,27 @@ fn scoped_media_ports_and_mixed_hosts() {
             "/proxy",
             &p
         )
-        .is_err()
+        .is_ok()
+    );
+    assert!(
+        Policy::api("https://api.invalid/")
+            .unwrap()
+            .check(&parse_media("https://other.invalid/").unwrap())
+            .is_err()
     );
 }
 
 #[tokio::test]
-async fn literal_media_needs_exact_public_authority() {
+async fn literal_media_allows_public_addresses_and_keeps_ssrf_blocks() {
     let cfg = json!({"allowedMediaHosts":["8.8.8.8:8443","127.0.0.1:8443","169.254.169.254:8443","[2606:4700:4700::1111]:8443"]});
     let p = Policy::media(&cfg).unwrap();
     let ok = |s: &str| parse_media(s).is_ok_and(|u| p.check(&u).is_ok());
     assert!(ok("https://8.8.8.8:8443/cover.jpg"));
     assert!(ok("https://[2606:4700:4700::1111]:8443/cover.jpg"));
+    assert!(ok("http://8.8.4.4:9443/cover.jpg"));
+    assert!(ok("https://8.8.8.8/"));
     for s in [
-        "http://8.8.8.8:8443/",
-        "https://8.8.8.8/",
-        "https://8.8.8.8:9443/",
-        "https://8.8.4.4:8443/",
+        "http://8.8.8.8:22/",
         "https://127.0.0.1:8443/",
         "https://2130706433:8443/",
         "https://0x7f000001:8443/",

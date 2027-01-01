@@ -41,13 +41,13 @@ fn reserved_and_confused_authorities() {
     ] {
         assert!(
             p.check(&parse(&format!("https://{host}/")).unwrap())
-                .is_err()
+                .is_ok()
         )
     }
     for kind in ["aggregate", "curated", "official-link"] {
         let mut cfg = allowed();
         cfg["adapter"] = json!(kind);
-        assert!(Policy::media(&cfg).is_err())
+        assert!(Policy::media(&cfg).is_ok())
     }
 }
 fn packed(key: &[u8], iv: &[u8], v: V) -> String {
@@ -227,7 +227,7 @@ pub(super) async fn fixture(c: &V, closed: Arc<AtomicUsize>) -> Transport {
  "/granted-next"=>{status="302 Found";more="Location: https://granted.invalid/granted.mp4\r\n"}
  "/other-hop"=>{status="302 Found";more="Location: https://other.invalid/granted.mp4\r\n"}
  "/redirect"=>{status="302 Found";more="Location: /next\r\n";}
- "/next"=>{status="307 Temporary Redirect";more="Location: http://no.invalid/clip\r\n";}
+ "/next"=>{status="307 Temporary Redirect";more="Location: http://no.invalid/clip.mp4\r\n";}
  "/loop"=>{status="301 Moved Permanently";more="Location: /loop\r\n";}
  "/demo.mp4"=>content="0000ftypdemo000000000000".into(),
  "/demo.m3u8"=>content="#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST".into(),
@@ -243,7 +243,8 @@ pub(super) async fn fixture(c: &V, closed: Arc<AtomicUsize>) -> Transport {
  }
  "/list"=>{status="302 Found";more="Location: /v/base.m3u8\r\n";}
  "/v/base.m3u8"=>{mime="application/vnd.apple.mpegurl";content="#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"../key\"\n#EXTINF:5,\nfilm.ts?x=2&y=3\n#EXT-X-ENDLIST".into()}
- "/unsafe"=>{content="#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://no.invalid/key\"\n".into()}
+ "/unsafe"=>{content="#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://169.254.169.254/key\"\n".into()}
+ "/public-hls"=>{content="#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://new.invalid:8080/key\"\n#EXTINF:1,\nhttps://cdn.new.invalid:9443/chunk.ts\n".into()}
  "/timeout"=>{tokio::time::sleep(Duration::from_secs(1)).await;return;}
 "/live"|"/interrupt"=>{
  let _=sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 900000000\r\n\r\n12345678").await;
@@ -311,17 +312,22 @@ async fn media_response(net: &Transport, path: &str, range: &str, head: bool) ->
 async fn streaming() {
     let ended = Arc::new(AtomicUsize::new(0));
     let net = fixture(&cfg(), ended.clone()).await;
-    for (p, code) in [
-        ("/redirect", 403),
-        ("/local", 403),
-        ("/loop", 502),
-        ("/unsafe", 403),
-    ] {
+    for (p, code) in [("/local", 403), ("/loop", 502), ("/unsafe", 403)] {
         assert_eq!(
             media_response(&net, p, "", false).await.unwrap_err().0,
             code
         )
     }
+    let redirected = media_response(&net, "/redirect", "", false).await.unwrap();
+    assert_eq!(redirected.status(), 200);
+    assert_eq!(bytes(redirected).await, b"0123456789");
+    let manifest = media_response(&net, "/public-hls", "", false)
+        .await
+        .unwrap();
+    assert_eq!(manifest.status(), 200);
+    let body = String::from_utf8(bytes(manifest).await).unwrap();
+    assert!(body.contains(&proxy_path("/raw", "http://new.invalid:8080/key")));
+    assert!(body.contains(&proxy_path("/raw", "https://cdn.new.invalid:9443/chunk.ts")));
     let res = media_response(&net, "/clip.mp4", "bytes=2-4", false)
         .await
         .unwrap();
@@ -399,7 +405,7 @@ async fn channel_origin(
 async fn composite_preserves_child_covers_and_retries_denied_child() {
     let net = Transport::default();
     let all = [
-        json!({"id":"first","adapter":"static-json","proxyCover":true,"proxyMedia":true,"allowedMediaHosts":["pics.invalid"],"inlineItems":[{"id":"a","title":"Shared","cover":"https://pics.invalid/cover.jpg","playUrl":"https://ungranted.invalid/main.m3u8"}]}),
+        json!({"id":"first","adapter":"static-json","proxyCover":true,"proxyMedia":true,"allowedMediaHosts":["pics.invalid"],"inlineItems":[{"id":"a","title":"Shared","cover":"https://pics.invalid/cover.jpg","playUrl":"http://127.0.0.1/main.m3u8"}]}),
         json!({"id":"second","adapter":"static-json","proxyCover":true,"proxyMedia":true,"allowedMediaHosts":["mock.invalid"],"inlineItems":[{"id":"b","title":"Shared","cover":"http://mock.invalid/other.jpg","playUrl":"http://mock.invalid/main.m3u8"}]}),
         json!({"id":"mix-ownership","adapter":"aggregate","sources":["first","second"],"allowedMediaHosts":["ungranted.invalid"]}),
     ];
@@ -440,7 +446,7 @@ async fn composite_preserves_child_covers_and_retries_denied_child() {
             &net,
             &all,
             "mix-ownership/proxy",
-            "url=https%3A%2F%2Fungranted.invalid%2Fmain.m3u8"
+            "url=http%3A%2F%2F127.0.0.1%2Fmain.m3u8"
         )
         .await
         .unwrap_err(),
@@ -642,4 +648,22 @@ async fn worker_calls() {
     .unwrap();
     let data: V = serde_json::from_slice(&bytes(reply).await).unwrap();
     assert_eq!(data["preferDirect"], true);
+    direct.insert(
+        "url".into(),
+        "http://new.invalid:8443/video/77/clip.mp4".into(),
+    );
+    let reply = primary::api(
+        &net,
+        &c,
+        &"/api/play".parse().unwrap(),
+        &HeaderMap::new(),
+        &direct,
+        "",
+        None,
+    )
+    .await
+    .unwrap();
+    let data: V = serde_json::from_slice(&bytes(reply).await).unwrap();
+    assert_eq!(data["id"], "");
+    assert_eq!(data["url"], "http://new.invalid:8443/video/77/clip.mp4");
 }

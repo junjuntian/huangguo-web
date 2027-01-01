@@ -91,28 +91,12 @@ pub fn blocked(item: &V, cfg: &V) -> bool {
     TEXT.is_match(&text) || custom(&text)
 }
 pub fn absolute(base: &str, path: &str) -> Net<String> {
-    let url = parse(base)?.join(path).map_err(|_| BAD)?;
-    Ok(parse(url.as_str())?.into())
+    let url = parse_media(base)?.join(path).map_err(|_| BAD)?;
+    Ok(parse_media(url.as_str())?.into())
 }
-pub fn host_list(raw: &str) -> V {
-    json!(
-        raw.split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-    )
-}
-// The legacy defaults are provisioned locally, never inferred from a playback URL.
-fn primary_hosts(explicit: &str, file: &str) -> V {
-    if !explicit.trim().is_empty() || file.is_empty() {
-        return host_list(explicit);
-    }
-    host_list(&std::fs::read_to_string(file).unwrap_or_default())
-}
-
 pub fn main_config() -> V {
     let site = config("SITE_URL", "").trim_end_matches('/').to_string();
-    json!({"id":"main","name":"黄果","site":site,"allowedMediaHosts":primary_hosts(&config("HG_PRIMARY_HOSTS",""), &config("HG_PRIMARY_HOSTS_FILE","")),"referer":format!("{}/",site.trim_end_matches('/')),"userAgent":config("UPSTREAM_UA","Mozilla/5.0")})
+    json!({"id":"main","name":"黄果","site":site,"referer":format!("{}/",site.trim_end_matches('/')),"userAgent":config("UPSTREAM_UA","Mozilla/5.0")})
 }
 fn apply_defaults(row: &mut V, defaults: &V) {
     if !defaults["adapter"].is_string() || defaults["adapter"] != row["adapter"] {
@@ -471,16 +455,7 @@ fn image_type(data: &[u8]) -> Option<&'static str> {
     }
 }
 pub(super) async fn cover(net: &Transport, cfg: &V, target: &str) -> ResultHttp {
-    let mut copy = cfg.clone();
-    if let Ok(site) = parse(string(&cfg["site"]))
-        && let Some(host) = site.domain()
-    {
-        copy["allowedMediaHosts"]
-            .as_array_mut()
-            .ok_or(DENY)?
-            .push(json!(host))
-    }
-    let policy = Policy::media(&copy)?;
+    let policy = Policy::media(cfg)?;
 
     let r = net
         .fetch(
@@ -511,39 +486,26 @@ pub(super) async fn cover(net: &Transport, cfg: &V, target: &str) -> ResultHttp 
 }
 
 #[cfg(test)]
-mod primary_hosts_tests {
+mod public_media_tests {
     use super::*;
 
     #[test]
-    fn legacy_defaults_are_scoped_and_fail_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hosts");
-        let file = path.to_str().unwrap();
-        let policy = |value: &str| {
-            Policy::media(&json!({"id":"main","allowedMediaHosts":primary_hosts(value,file)}))
-        };
-        assert!(policy("").is_err());
-        std::fs::write(&path, "a.invalid, b.invalid\n").unwrap();
-        let defaults = policy("").unwrap();
-        let check = |p: &Policy, url: &str| parse(url).and_then(|u| p.check(&u));
-        assert!(check(&defaults, "https://a.invalid/a.mp4").is_ok());
-        assert!(check(&defaults, "https://cdn.b.invalid/a.m3u8").is_ok());
-        for url in [
-            "https://evila.invalid/",
-            "https://a.invalid.evil.invalid/",
-            "https://a.invalid:8080/",
-            "http://127.0.0.1/",
-            "http://10.0.0.1/",
-            "http://169.254.169.254/",
-            "http://[::1]/",
-        ] {
-            assert!(check(&defaults, url).is_err());
+    fn covers_ignore_legacy_hosts_but_reject_private_literals() {
+        for adapter in ["maccms-api", "aggregate", "curated"] {
+            let cfg = json!({"id":"sample","adapter":adapter,"proxyCover":true,"allowedMediaHosts":["unrelated.invalid"]});
+            let p = Policy::media(&cfg).unwrap();
+            assert!(
+                p.check(&parse_media("http://new.invalid:8080/image.jpg").unwrap())
+                    .is_ok()
+            );
+            let mut row = json!({"id":"one","cover":"https://8.8.8.8:8443/image.jpg"});
+            channels::rewrite(&cfg, &mut row, "https://viewer.invalid");
+            assert!(string(&row["cover"]).contains("/api/custom/sample/proxy?url="));
+            row["cover"] = json!("http://169.254.169.254/image.jpg");
+            channels::rewrite(&cfg, &mut row, "");
+            assert_eq!(row["cover"], "");
         }
-        let override_only = policy("custom.invalid").unwrap();
-        assert!(check(&override_only, "https://a.invalid/").is_err());
-        assert!(check(&override_only, "https://custom.invalid/").is_ok());
-        std::fs::write(&path, "  ").unwrap();
-        assert!(policy("").is_err());
+        assert!(main_config()["allowedMediaHosts"].is_null());
     }
 }
 

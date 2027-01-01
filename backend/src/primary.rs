@@ -338,19 +338,27 @@ pub(super) async fn play(net: &Transport, cfg: &V, q: &Query, origin: &str) -> N
         return Ok(json!({"error":"缺少 url 参数","code":"play:missing_url"}));
     }
     let n = param(q, "ep", "1");
-    if !input.starts_with("/video/")
+    let direct = parse_media(input)
+        .ok()
+        .filter(|u| matches!(u.path().rsplit('.').next(), Some("mp4" | "m3u8")));
+    if direct.is_none()
+        && !input.starts_with("/video/")
         && !input.bytes().all(|b| b.is_ascii_digit())
         && input.contains("/video/")
     {
         let url = parse(input)?;
         Policy::api(site)?.check(&url)?;
     }
-    let id = Regex::new(r"/video/(\d+)|^(\d+)$")
-        .unwrap()
-        .captures(input)
-        .and_then(|c| c.get(1).or_else(|| c.get(2)))
-        .map(|m| m.as_str())
-        .unwrap_or_default();
+    let id = if direct.is_some() {
+        ""
+    } else {
+        Regex::new(r"/video/(\d+)|^(\d+)$")
+            .unwrap()
+            .captures(input)
+            .and_then(|c| c.get(1).or_else(|| c.get(2)))
+            .map(|m| m.as_str())
+            .unwrap_or_default()
+    };
     let policy = Policy::media(cfg)?;
     let mut data = json!({});
     let (link, source) = if !id.is_empty() {
@@ -367,7 +375,7 @@ pub(super) async fn play(net: &Transport, cfg: &V, q: &Query, origin: &str) -> N
             "dx150",
         )
     } else {
-        let u = parse(input)?;
+        let u = parse_media(input)?;
         if matches!(u.path().rsplit('.').next(), Some("mp4" | "m3u8")) {
             (u.to_string(), "direct")
         } else {
@@ -386,8 +394,8 @@ pub(super) async fn play(net: &Transport, cfg: &V, q: &Query, origin: &str) -> N
     if link.is_empty() {
         return Err(MISSING);
     }
-    policy.check(&parse(&link)?)?;
-    let alt = if !hevc.is_empty() && policy.check(&parse(hevc)?).is_ok() {
+    policy.check(&parse_media(&link)?)?;
+    let alt = if !hevc.is_empty() && policy.check(&parse_media(hevc)?).is_ok() {
         hevc
     } else {
         ""

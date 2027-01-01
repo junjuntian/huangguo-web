@@ -53,7 +53,7 @@ async fn call(net: &Transport, c: &V, path: &str, play: bool) -> Net<V> {
     let site = field(c, "siteUrl")?.trim_end_matches('/');
     let origin = parse(site)?.origin().ascii_serialization();
     let site = origin.as_str();
-    if p.base.scheme() != "https" && !cfg!(test) {
+    if p.base.as_ref().ok_or(UNCONFIGURED)?.scheme() != "https" && !cfg!(test) {
         return Err(DENY);
     }
     p.referer = format!("{site}/");
@@ -120,14 +120,13 @@ fn cover(c: &V, p: &Policy, row: &V) -> String {
     } else {
         (string(&cover["url"]), string(&cover["fallback_url"]))
     };
-    // Validate the source syntax before translating encrypted covers; only the
-    // resulting public image host needs a grant in the channel policy.
+    // Translate encrypted covers before validating the resulting public URL.
     if parse_media(raw).is_ok() {
         if cover["encrypted"] == true
             || c["encryptedCover"] == true
             || c["encryptedPicHosts"].as_array().is_some_and(|list| {
                 list.iter()
-                    .any(|v| parse(raw).is_ok_and(|u| u.domain() == v.as_str()))
+                    .any(|v| parse_media(raw).is_ok_and(|u| u.host_str() == v.as_str()))
             })
         {
             if let Ok(mut u) = parse_media(raw)
@@ -290,7 +289,7 @@ pub async fn run(net: &Transport, c: &V, req: &channels::Action<'_>) -> Net<V> {
             let pg = &data["pagination"];
             if !query.is_empty() {
                 for item in &mut items {
-                    if let Ok(mut u) = parse(string(&item["cover"]))
+                    if let Ok(mut u) = parse_media(string(&item["cover"]))
                         && let Some(host) = c["plainPicHost"].as_str()
                         && u.set_host(Some(host)).is_ok()
                     {

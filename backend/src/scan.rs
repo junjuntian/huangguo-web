@@ -162,7 +162,7 @@ fn candidate(c: &V, row: &V) -> Option<V> {
     let mut v = json!({"itemId":id,"channelId":c["id"],"channelName":c["name"],"coverChannelId":c["id"],"title":row["title"],"author":row["author"],"actor":row["author"],"tags":row["tags"],"studio":row["studio"]});
     let pic = string(&row["cover"]);
     v["cover"] = if !pic.is_empty()
-        && parse(pic).is_ok_and(|u| Policy::media(c).is_ok_and(|p| p.check(&u).is_ok()))
+        && parse_media(pic).is_ok_and(|u| Policy::media(c).is_ok_and(|p| p.check(&u).is_ok()))
     {
         json!(pic)
     } else {

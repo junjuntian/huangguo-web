@@ -355,23 +355,6 @@ pub async fn run(net: &Transport, c: &V, a: &Action<'_>) -> Net<V> {
     }
 }
 
-use sha2::Digest as _;
-struct Grant {
-    scope: String,
-    domain: String,
-    issued: Instant,
-}
-static GRANTS: LazyLock<Mutex<Vec<Grant>>> = LazyLock::new(Mutex::default);
-pub fn issued(cfg: &V) -> Vec<String> {
-    let mut grants = GRANTS.lock().unwrap();
-    grants.retain(|x| x.issued.elapsed().as_secs() < 7200);
-    grants
-        .iter()
-        .filter(|x| x.scope == hex::encode(sha2::Sha256::digest(cfg.to_string())))
-        .map(|x| x.domain.clone())
-        .collect()
-}
-
 fn unpack(value: &str, width: usize, embed: bool) -> Net<V> {
     use md5::{Digest, Md5};
     if !value.is_ascii() || value.len() <= width {
@@ -405,30 +388,14 @@ fn authorized_stream(cfg: &V, html: &str) -> Net<V> {
         .ok_or(BAD)?;
     let data = unpack(token, 10, true)?;
     let stream = string(&data["stream"]).trim();
-    let target = parse(stream)?;
-    if target.scheme() != "https" {
-        return Err(DENY);
-    }
-    let domain = target.domain().ok_or(DENY)?.to_owned();
-    let scope = hex::encode(sha2::Sha256::digest(cfg.to_string()));
-    let mut grants = GRANTS.lock().unwrap();
-    grants.retain(|g| {
-        g.issued.elapsed().as_secs() < 7200 && !(g.scope == scope && g.domain == domain)
-    });
-    if grants.len() >= 200 {
-        grants.remove(0);
-    }
-    grants.push(Grant {
-        scope,
-        domain,
-        issued: Instant::now(),
-    });
+    let target = parse_media(stream)?;
+    Policy::media(cfg)?.check(&target)?;
     Ok(json!({"url":stream,"preferProxy":false}))
 }
 
 #[cfg(test)]
 #[tokio::test]
-async fn signed_host_lifetime() {
+async fn decoded_streams_use_public_media_policy() {
     use md5::{Digest, Md5};
     fn pack(v: V, suffix: &str, key: &str) -> String {
         let encoded: Vec<_> = v
@@ -469,7 +436,7 @@ async fn signed_host_lifetime() {
         source: "",
     };
     let target = parse(url).unwrap();
-    assert!(Policy::media(&cfg).unwrap().check(&target).is_err());
+    assert!(Policy::media(&cfg).unwrap().check(&target).is_ok());
     assert_eq!(
         run(&upstream, &cfg, &a).await.unwrap()["preferProxy"],
         false
@@ -478,11 +445,11 @@ async fn signed_host_lifetime() {
     p.check(&target).unwrap();
     assert!(
         p.check(&parse("http://granted.invalid/test").unwrap())
-            .is_err()
+            .is_ok()
     );
     assert!(
         p.check(&parse("https://unused.granted.invalid/test").unwrap())
-            .is_err()
+            .is_ok()
     );
     let headers = HeaderMap::new();
     let direct = upstream
@@ -490,7 +457,7 @@ async fn signed_host_lifetime() {
         .await
         .unwrap();
     assert_eq!(direct.status(), 200);
-    for (path, want) in [("granted-next", 200), ("other-hop", 403), ("loop", 502)] {
+    for (path, want) in [("granted-next", 200), ("other-hop", 200), ("loop", 502)] {
         let result = proxy(
             &upstream,
             &cfg,
@@ -510,18 +477,9 @@ async fn signed_host_lifetime() {
     }
     assert!(
         p.check(&parse("https://other.invalid/media").unwrap())
-            .is_err()
+            .is_ok()
     );
     assert!(authorized_stream(&cfg, "").is_err());
     cfg["id"] = json!("unrelated");
-    assert!(Policy::media(&cfg).unwrap().check(&target).is_err());
-    cfg["id"] = json!("fixture");
-    GRANTS
-        .lock()
-        .unwrap()
-        .iter_mut()
-        .find(|g| g.domain == "granted.invalid")
-        .unwrap()
-        .issued -= std::time::Duration::from_secs(7201);
-    assert!(Policy::media(&cfg).unwrap().check(&target).is_err());
+    assert!(Policy::media(&cfg).unwrap().check(&target).is_ok());
 }

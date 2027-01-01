@@ -232,18 +232,7 @@ async fn aggregate(net: &Transport, all: &[V], cfg: &V, a: &Action<'_>, origin: 
 pub(super) fn check_play(p: &V, info: &V) -> Net<()> {
     let url = string(&info["url"]);
     let parsed = parse_media(url)?;
-    if matches!(
-        string(&p["adapter"]),
-        "aggregate" | "curated" | "official-link"
-    ) {
-        return Err(DENY);
-    }
-    if p["proxyMedia"] == true || info["preferProxy"] == true {
-        Policy::media(p)?.check(&parsed)?
-    } else if parsed.port().is_some() {
-        return Err(DENY);
-    }
-    Ok(())
+    Policy::media(p)?.check(&parsed)
 }
 pub fn play_response(c: &V, id: &str, ep: &str, info: &V, origin: &str, channels: &[V]) -> Net<V> {
     let channel = string(&c["id"]);

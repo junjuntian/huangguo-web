@@ -209,8 +209,7 @@ async fn fetch(net: &Transport, cfg: &V, target: &str) -> Net<Media> {
     let mut master = false;
     for _ in 0..4 {
         let response = read(net, &policy, &url).await?;
-        let mut base = response.url().clone();
-        base.set_port(None).map_err(|_| BAD)?;
+        let base = upstream::response_base(&response)?;
         let raw = bounded(response, 2 * 1024 * 1024).await?;
         let body = std::str::from_utf8(&raw).map_err(|_| BAD)?;
         if !body.trim_start().starts_with("#EXTM3U") {
@@ -492,7 +491,9 @@ pub async fn choose(net: &Transport, all: &[V], c: &V, a: &channels::Action<'_>)
                     let Ok(media) = Policy::media(src) else {
                         continue;
                     };
-                    if !parse(string(&v["url"])).is_ok_and(|u| media.check(&u).is_ok()) {
+                    if !upstream::parse_media(string(&v["url"]))
+                        .is_ok_and(|u| media.check(&u).is_ok())
+                    {
                         continue;
                     }
                     v["proxyChannelId"] = src["id"].clone();

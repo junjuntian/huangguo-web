@@ -30,6 +30,15 @@ pub fn proxy_path(prefix: &str, url: &str) -> String {
     format!("{prefix}?url={}", encoded(url))
 }
 pub fn parse(s: &str) -> Net<Url> {
+    let url = parse_media(s)?;
+    if url.port().is_some() {
+        return Err(DENY);
+    }
+    Ok(url)
+}
+
+// Every use of this parser must also pass the channel policy before fetching.
+pub fn parse_media(s: &str) -> Net<Url> {
     if s.len() > 8192 || s.contains(['\\', '\r', '\n', '\0']) {
         return Err(DENY);
     }
@@ -38,7 +47,6 @@ pub fn parse(s: &str) -> Net<Url> {
         || u.password().is_some()
         || u.fragment().is_some()
         || !matches!(u.scheme(), "https" | "http")
-        || u.port().is_some()
     {
         return Err(DENY);
     }
@@ -121,8 +129,11 @@ impl Policy {
         if cfg["adapter"] == "official-link" {
             return Err(DENY);
         }
-        let first = hosts.first().or_else(|| granted.first()).ok_or(DENY)?;
-        let base = parse(&format!("https://{first}/"))?;
+        let base = hosts
+            .iter()
+            .chain(granted.iter())
+            .find_map(|h| parse_media(&format!("https://{h}/")).ok())
+            .ok_or(DENY)?;
         Ok(Self {
             session_cfg: if matches!(string(&cfg["adapter"]), "youzi" | "hkdoll") {
                 cfg.clone()
@@ -134,12 +145,21 @@ impl Policy {
             referer: string(&cfg["referer"]).to_owned(),
             ua: cfg["userAgent"]
                 .as_str()
-                .unwrap_or("Mozilla/5.0")
+                .unwrap_or("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36")
                 .to_owned(),
         })
     }
     pub fn check(&self, u: &Url) -> Net<()> {
         let host = u.domain().ok_or(DENY)?;
+        if let Some(port) = u.port() {
+            if u.scheme() == "https"
+                && port >= 1024
+                && self.hosts.iter().any(|v| v == &format!("{host}:{port}"))
+            {
+                return Ok(());
+            }
+            return Err(DENY);
+        }
         if self.session_cfg["adapter"] == "hkdoll" {
             if u.scheme() != "https" {
                 return Err(DENY);
@@ -235,7 +255,7 @@ impl Transport {
         headers: HeaderMap,
         body: Option<Payload>,
     ) -> Net<reqwest::Response> {
-        let mut url = parse(target)?;
+        let mut url = parse_media(target)?;
         for _ in 0..=4 {
             p.check(&url)?;
 
@@ -287,7 +307,7 @@ impl Transport {
             if url.scheme() == "https" && dest.scheme() != "https" {
                 return Err(DENY);
             }
-            url = parse(dest.as_str())?;
+            url = parse_media(dest.as_str())?;
         }
         Err(BAD)
     }
@@ -331,12 +351,23 @@ pub async fn bounded(mut r: reqwest::Response, max: usize) -> Net<Vec<u8>> {
     }
     Ok(out)
 }
+pub fn response_base(response: &reqwest::Response) -> Net<Url> {
+    let base = response.url().clone();
+    #[cfg(test)]
+    if base.domain().is_some_and(|h| h.ends_with(".invalid")) {
+        let mut local = base;
+        local.set_port(None).map_err(|_| BAD)?;
+        return Ok(local);
+    }
+    Ok(base)
+}
+
 fn manifest(text: &str, url: &Url, prefix: &str, policy: &Policy) -> Net<String> {
     static ATTR: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r#"(?i)URI="([^"]+)""#).unwrap());
     let rewrite = |v: &str| -> Net<String> {
         let abs = url.join(v).map_err(|_| DENY)?;
-        let u = parse(abs.as_str())?;
+        let u = parse_media(abs.as_str())?;
         policy.check(&u)?;
         Ok(proxy_path(prefix, u.as_str()))
     };
@@ -392,7 +423,14 @@ pub async fn proxy(
     if let Some(v) = headers.get(hd::IF_RANGE) {
         extra.insert(hd::IF_RANGE, v.clone());
     }
-    if let Some(range) = headers.get(hd::RANGE) {
+    if let Some(range) = headers.get(hd::RANGE)
+        && !url
+            .split('?')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .ends_with(".m3u8")
+    {
         static RANGE: LazyLock<regex::Regex> =
             LazyLock::new(|| regex::Regex::new(r"^bytes=(?:[0-9]+-[0-9]*|-[0-9]+)$").unwrap());
         if !RANGE.is_match(range.to_str().unwrap_or_default()) {
@@ -461,8 +499,7 @@ pub async fn proxy(
             }
         }
         if initial.starts_with(b"#EXTM3U") || mime.contains("mpegurl") {
-            let mut base = upstream.url().clone();
-            base.set_port(None).map_err(|_| BAD)?;
+            let base = response_base(&upstream)?;
             let cap = 2 * 1024 * 1024;
             if initial.len() > cap {
                 return Err(BAD);
@@ -496,4 +533,35 @@ pub async fn proxy(
         },
     );
     builder.body(Body::from_stream(chunks)).map_err(|_| BAD)
+}
+
+#[test]
+fn scoped_media_ports_and_mixed_hosts() {
+    let cfg = json!({"allowedMediaHosts":["127.0.0.1","cdn.invalid","edge.invalid:8443"]});
+    let p = Policy::media(&cfg).unwrap();
+    let ok = |s: &str| parse_media(s).is_ok_and(|u| p.check(&u).is_ok());
+    assert!(ok("https://cdn.invalid/video.m3u8"));
+    assert!(ok("https://edge.invalid:8443/video.m3u8"));
+    assert!(parse("https://edge.invalid:8443/").is_err());
+    for url in [
+        "https://127.0.0.1/",
+        "https://cdn.invalid:8443/",
+        "https://edge.invalid:9443/",
+        "https://other.edge.invalid:8443/",
+        "http://edge.invalid:8443/",
+        "https://169.254.169.254:8443/",
+    ] {
+        assert!(!ok(url));
+    }
+    let base = parse_media("https://edge.invalid:8443/a/main.m3u8").unwrap();
+    assert!(manifest("#EXTM3U\n../b.ts", &base, "/proxy", &p).is_ok());
+    assert!(
+        manifest(
+            "#EXTM3U\nhttps://edge.invalid:9443/b.ts",
+            &base,
+            "/proxy",
+            &p
+        )
+        .is_err()
+    );
 }

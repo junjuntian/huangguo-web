@@ -114,6 +114,29 @@ pub fn main_config() -> V {
     let site = config("SITE_URL", "").trim_end_matches('/').to_string();
     json!({"id":"main","name":"黄果","site":site,"allowedMediaHosts":primary_hosts(&config("HG_PRIMARY_HOSTS",""), &config("HG_PRIMARY_HOSTS_FILE","")),"referer":format!("{}/",site.trim_end_matches('/')),"userAgent":config("UPSTREAM_UA","Mozilla/5.0")})
 }
+fn apply_defaults(row: &mut V, defaults: &V) {
+    if !defaults["adapter"].is_string() || defaults["adapter"] != row["adapter"] {
+        return;
+    }
+    for (key, value) in defaults.as_object().into_iter().flatten() {
+        if key == "allowedMediaHosts" {
+            if let Some(hosts) = row[key].as_array_mut() {
+                for host in value.as_array().into_iter().flatten() {
+                    if host.is_string() && !hosts.contains(host) {
+                        hosts.push(host.clone());
+                    }
+                }
+            }
+        } else if matches!(
+            key.as_str(),
+            "profile" | "cryptKey" | "cryptIv" | "cryptVer" | "signKey" | "plainPicHost"
+        ) && row[key].is_null()
+        {
+            row[key] = value.clone();
+        }
+    }
+}
+
 pub fn candidates() -> Net<Vec<V>> {
     let file = config("CUSTOM_CHANNELS_FILE", "");
     let raw = if !file.is_empty() {
@@ -126,6 +149,12 @@ pub fn candidates() -> Net<Vec<V>> {
         config("CUSTOM_CHANNELS_JSON", "[]")
     };
     let parsed: V = serde_json::from_str(&raw).map_err(|_| UNCONFIGURED)?;
+    let defaults = match std::env::var_os("HG_CHANNEL_DEFAULTS_FILE") {
+        Some(path) => {
+            super::load(std::path::Path::new(&path), V::Null).map_err(|_| UNCONFIGURED)?
+        }
+        None => V::Null,
+    };
     let mut seen = std::collections::HashSet::new();
     let mut out = vec![];
     for c in parsed
@@ -140,7 +169,9 @@ pub fn candidates() -> Net<Vec<V>> {
             && !id.contains('.')
             && seen.insert(id.to_owned())
         {
-            out.push(c.clone())
+            let mut row = c.clone();
+            apply_defaults(&mut row, &defaults[id]);
+            out.push(row)
         }
     }
     out.sort_by_key(|c| matches!(string(&c["adapter"]), "aggregate" | "curated"));
@@ -511,4 +542,19 @@ mod primary_hosts_tests {
         std::fs::write(&path, "  ").unwrap();
         assert!(policy("").is_err());
     }
+}
+
+#[test]
+fn defaults_match_adapter_and_preserve_overrides() {
+    let mut row =
+        json!({"adapter":"sample","cryptVer":"current","allowedMediaHosts":["a.invalid"]});
+    let mut extra = json!({"adapter":"other","cryptVer":"old","signKey":"sample","allowedMediaHosts":["b.invalid"],"site":"ignored"});
+    apply_defaults(&mut row, &extra);
+    assert!(row["signKey"].is_null());
+    extra["adapter"] = json!("sample");
+    apply_defaults(&mut row, &extra);
+    assert_eq!(row["cryptVer"], "current");
+    assert_eq!(row["signKey"], "sample");
+    assert_eq!(row["allowedMediaHosts"], json!(["a.invalid", "b.invalid"]));
+    assert!(row["site"].is_null());
 }

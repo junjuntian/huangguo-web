@@ -34,6 +34,9 @@ async fn get(net: &Transport, c: &V, target: &str) -> Net<V> {
         policy.ua = ua.to_owned()
     }
     let mut hdr = HeaderMap::new();
+    if c["adapter"] == "maccms-api" {
+        hdr.insert("accept", "application/json".parse().unwrap());
+    }
     for (field, v) in c["headers"].as_object().into_iter().flatten() {
         let k = field.to_ascii_lowercase();
         if matches!(
@@ -336,8 +339,18 @@ fn episodes(row: &V) -> Vec<V> {
             continue;
         }
         for s in track.split('#') {
-            let (label, url) = s.split_once('$').unwrap_or(("正片", s));
-            if parse(url.trim()).is_err() {
+            let s = s.trim();
+            let (label, url) = if s
+                .get(..8)
+                .is_some_and(|v| v.eq_ignore_ascii_case("https://"))
+                || s.get(..7)
+                    .is_some_and(|v| v.eq_ignore_ascii_case("http://"))
+            {
+                ("正片", s)
+            } else {
+                s.split_once('$').unwrap_or(("正片", s))
+            };
+            if parse_media(url.trim()).is_err() {
                 continue;
             }
             let title = if tracks.len() > 1 {
@@ -371,7 +384,22 @@ async fn cms(net: &Transport, c: &V, a: &Action<'_>) -> Net<V> {
             args.append_pair("ids", segment(a.id)?);
         }
     }
-    let data = get(net, c, url.as_str()).await?;
+    static CMS_ROWS: LazyLock<Mutex<Memo>> = LazyLock::new(Mutex::default);
+    let stamp: [u8; 32] = Sha256::digest(c.to_string()).into();
+    let cache = c["cacheRows"] == true;
+    let cached = if cache && !matches!(a.kind, "list" | "categories") {
+        let guard = CMS_ROWS.lock().unwrap();
+        guard
+            .get(&(stamp, a.id.to_owned()))
+            .filter(|(at, _)| at.elapsed().as_secs() < 90)
+            .map(|(_, v)| json!({"list":[v]}))
+    } else {
+        None
+    };
+    let data = match cached {
+        Some(data) => data,
+        None => get(net, c, url.as_str()).await?,
+    };
     if a.kind == "categories" {
         let mut entries = vec![json!({"id":"all","name":"全部"})];
         for t in data["class"].as_array().into_iter().flatten() {
@@ -425,6 +453,16 @@ async fn cms(net: &Transport, c: &V, a: &Action<'_>) -> Net<V> {
             }
             return single(c, v, a);
         }
+        if cache {
+            let mut rows = CMS_ROWS.lock().unwrap();
+            if rows.len() >= 800 {
+                rows.clear();
+            }
+            rows.insert(
+                (stamp, text(&v["id"])),
+                (std::time::Instant::now(), row.clone()),
+            );
+        }
         items.push(v)
     }
     if a.kind != "list" {
@@ -459,4 +497,13 @@ pub async fn run(net: &Transport, c: &V, a: &Action<'_>) -> Net<V> {
         "maccms-api" => cms(net, c, a).await,
         _ => Err(UNCONFIGURED),
     }
+}
+
+#[test]
+fn cms_keeps_signed_urls_and_prefers_hls_tracks() {
+    let row = json!({"vod_play_from":"player$$$hls-m3u8","vod_play_url":"other$https://ignored.invalid/embed$$$https://edge.invalid:8443/x.m3u8?q=a$b#second$https://cdn.invalid/y.m3u8"});
+    let eps = episodes(&row);
+    assert_eq!(eps.len(), 2);
+    assert_eq!(eps[0]["url"], "https://edge.invalid:8443/x.m3u8?q=a$b");
+    assert_eq!(eps[1]["ep"], "2");
 }

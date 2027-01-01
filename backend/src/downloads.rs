@@ -77,7 +77,7 @@ fn prepare(user: &V, input: &V) -> Net<Response> {
     } else {
         channels::get(&all, &channel)?.clone()
     };
-    Policy::media(&cfg)?.check(&parse(&url)?)?;
+    Policy::media(&cfg)?.check(&upstream::parse_media(&url)?)?;
     let name = input["name"].as_str().ok_or(BAD)?;
     let id = input["id"].as_str().ok_or(BAD)?;
     let suffix = hex::encode(Sha256::digest(format!("{who}{id}")));
@@ -265,8 +265,7 @@ async fn transfer(
     let mut target = url.to_owned();
     for _ in 0..=3 {
         let mut res = read(net, &policy, &target).await?;
-        let mut base = res.url().clone();
-        base.set_port(None).map_err(|_| BAD)?;
+        let base = upstream::response_base(&res)?;
         let total = res.content_length();
         let mut prefix = Vec::new();
         while prefix.len() < 189 {

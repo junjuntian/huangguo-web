@@ -120,14 +120,57 @@ fn group(re: &str, input: &str) -> String {
         .map(|m| m.as_str().replace("&amp;", "&").trim().to_owned())
         .unwrap_or_default()
 }
+fn card_image(block: &str, base: &str) -> String {
+    static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap());
+    static URL_ATTR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\s(data-src|data-original|src)\s*=\s*["']([^"']+)["']"#).unwrap()
+    });
+    for img in IMAGE.find_iter(block) {
+        let mut choices = [None, None, None];
+        for cap in URL_ATTR.captures_iter(img.as_str()) {
+            let raw = cap[2].trim().replace("&amp;", "&");
+            if raw.is_empty() || raw.to_ascii_lowercase().starts_with("data:") {
+                continue;
+            }
+            let index = match cap[1].to_ascii_lowercase().as_str() {
+                "data-src" => 0,
+                "data-original" => 1,
+                _ => 2,
+            };
+            choices[index] = absolute(base, &raw).ok();
+        }
+        if let Some(link) = choices.into_iter().flatten().next() {
+            return link;
+        }
+    }
+    String::new()
+}
+#[test]
+fn lazy_image_before_placeholder() {
+    let base = "https://site.invalid/";
+    assert_eq!(
+        card_image(
+            r#"<img src="data:image/gif;base64,AA" data-src="/real.jpg?a=1&amp;b=2">"#,
+            base
+        ),
+        "https://site.invalid/real.jpg?a=1&b=2"
+    );
+    assert_eq!(
+        card_image("<img src='/small' data-original='/big'>", base),
+        "https://site.invalid/big"
+    );
+    assert_eq!(
+        card_image("<img data-src='data:,' src='/plain'>", base),
+        "https://site.invalid/plain"
+    );
+    assert_eq!(card_image("<img src='data:,'>", base), "");
+}
 fn cards(html: &str, base: &str, short: bool, c: &V) -> Vec<V> {
     static CARD: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?is)<a\s[^>]*>.*?</a>"#).unwrap());
     static LINK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)href=["'][^"']*/(dramas|video)/([a-z0-9_-]+)(/|\.html)["']"#).unwrap()
     });
-    static IMG: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)<img\s[^>]*?(?:data-src|src)=["']([^"']+)"#).unwrap());
     static TITLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?is)(?:drama-card-title|video-title)[^>]*title=["']([^"']+)"#).unwrap()
     });
@@ -149,10 +192,7 @@ fn cards(html: &str, base: &str, short: bool, c: &V) -> Vec<V> {
             .captures(block)
             .map(|c| c[1].to_string())
             .unwrap_or_else(|| group(r#"(?i)title=["']([^"']+)"#, block));
-        let cover = IMG
-            .captures(block)
-            .and_then(|c| absolute(base, &c[1]).ok())
-            .unwrap_or_default();
+        let cover = card_image(block, base);
         if title.is_empty() {
             continue;
         }

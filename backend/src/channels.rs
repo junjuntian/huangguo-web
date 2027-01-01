@@ -53,7 +53,7 @@ pub(super) fn rewrite(c: &V, row: &mut V, origin: &str) {
     if cover.is_empty() || cover.starts_with("/api/custom/") {
         return;
     }
-    let Ok(url) = parse(cover) else {
+    let Ok(url) = parse_media(cover) else {
         row["cover"] = json!("");
         return;
     };
@@ -229,7 +229,7 @@ pub fn play_response(c: &V, id: &str, ep: &str, info: &V, origin: &str, channels
     let target = info["proxyChannelId"].as_str().unwrap_or(channel);
     let p = get(channels, target)?;
     let url = string(&info["url"]);
-    let parsed = parse(url)?;
+    let parsed = parse_media(url)?;
     if matches!(
         string(&p["adapter"]),
         "aggregate" | "curated" | "official-link"
@@ -238,6 +238,8 @@ pub fn play_response(c: &V, id: &str, ep: &str, info: &V, origin: &str, channels
     }
     if p["proxyMedia"] == true || info["preferProxy"] == true {
         Policy::media(p)?.check(&parsed)?
+    } else if parsed.port().is_some() {
+        return Err(DENY);
     }
     let prefix = format!("/api/custom/{target}/proxy");
     Ok(

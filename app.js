@@ -686,7 +686,8 @@ async function bootCustomChannelNav() {
     const isChannelsPage = /\/channels\.html$/i.test(location.pathname);
     const anchor = nav.querySelector('#nav-fav') || nav.querySelector('a[href*="view=fav"]');
 
-    const primaryList = list.filter((c) => c.navGroup !== 'more');
+    const primaryList = list.filter((c) => c.navGroup !== 'more')
+      .sort((a, b) => Number(b.adapter === 'curated') - Number(a.adapter === 'curated'));
     const moreList = list.filter((c) => c.navGroup === 'more');
 
     const insertBeforeAnchor = (node) => {

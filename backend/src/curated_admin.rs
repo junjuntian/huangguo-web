@@ -127,33 +127,6 @@ pub fn list(doc: &V, raw: &str, scan_status: V) -> Option<V> {
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn filters_and_pages() {
-        let d = json!({"items":[
-            {"id":"one","title":"Alpha","pixels":1080,"ruleScore":0,"lines":[{"channelId":"x"}]},
-            {"id":"two","title":"Alpha","tier":"A","pixels":720,"ruleScore":0,"lines":[{"channelId":"x"}]},
-            {"id":"three","title":"Beta","tier":"rejected","pixels":1080}
-        ],"actorRules":{"boosted":[],"blocked":[]}});
-        let r = list(
-            &d,
-            "filter=all&source=x&minPixels=720&q=alpha&size=1&page=2",
-            json!({}),
-        )
-        .unwrap();
-        assert_eq!(r["total"], 2);
-        assert_eq!(r["pagecount"], 2);
-        assert_eq!(r["items"][0]["id"], "one");
-        assert_eq!(r["stats"]["uhdCount"], 1);
-        assert_eq!(r["stats"]["hdCount"], 1);
-        let pending = list(&d, "", json!({})).unwrap();
-        assert_eq!(pending["total"], 1);
-        assert!(list(&json!({"items":[],"actorRules":[]}), "", json!({})).is_none());
-    }
-}
-
 use super::upstream::{BAD, Net};
 use std::path::Path;
 
@@ -450,4 +423,31 @@ pub fn import_at(path: &Path, body: &V) -> Net<V> {
             updated > 0,
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filters_and_pages() {
+        let d = json!({"items":[
+            {"id":"one","title":"Alpha","pixels":1080,"ruleScore":0,"lines":[{"channelId":"x"}]},
+            {"id":"two","title":"Alpha","tier":"A","pixels":720,"ruleScore":0,"lines":[{"channelId":"x"}]},
+            {"id":"three","title":"Beta","tier":"rejected","pixels":1080}
+        ],"actorRules":{"boosted":[],"blocked":[]}});
+        let r = list(
+            &d,
+            "filter=all&source=x&minPixels=720&q=alpha&size=1&page=2",
+            json!({}),
+        )
+        .unwrap();
+        assert_eq!(r["total"], 2);
+        assert_eq!(r["pagecount"], 2);
+        assert_eq!(r["items"][0]["id"], "one");
+        assert_eq!(r["stats"]["uhdCount"], 1);
+        assert_eq!(r["stats"]["hdCount"], 1);
+        let pending = list(&d, "", json!({})).unwrap();
+        assert_eq!(pending["total"], 1);
+        assert!(list(&json!({"items":[],"actorRules":[]}), "", json!({})).is_none());
+    }
 }

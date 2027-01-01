@@ -425,7 +425,7 @@ pub fn decorate(channel: &str, v: &mut V) {
     }
 
     for k in ["items", "list"] {
-        if let Some(entries) = v[k].as_array_mut() {
+        if let Some(entries) = v.get_mut(k).and_then(V::as_array_mut) {
             for r in entries {
                 let item = text(&r["id"]);
                 let item = if item.is_empty() {

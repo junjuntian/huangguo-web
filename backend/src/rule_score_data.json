@@ -1,0 +1,155 @@
+{
+  "STUDIO_RULES": [
+    {
+      "pattern": "hongkongdoll|玩偶姐姐",
+      "insensitive": true,
+      "value": 18
+    },
+    {
+      "pattern": "麻豆|\\bmd(?:x|s|ag|p)?[-_]?\\d",
+      "insensitive": true,
+      "value": 16
+    },
+    {
+      "pattern": "糖心|tangxin|\\btx[-_]?\\d",
+      "insensitive": true,
+      "value": 16
+    },
+    {
+      "pattern": "91制片厂|\\b91cm|\\b91kcm|\\b91ycm",
+      "insensitive": true,
+      "value": 14
+    },
+    {
+      "pattern": "天美|\\btmw?[-_]?\\d|\\btmg[-_]?\\d",
+      "insensitive": true,
+      "value": 14
+    },
+    {
+      "pattern": "蜜桃|\\bpm[-_]?\\d|\\bpmx[-_]?\\d",
+      "insensitive": true,
+      "value": 14
+    },
+    {
+      "pattern": "精东|\\bjd(?:y|yp|xy)?[-_]?\\d",
+      "insensitive": true,
+      "value": 14
+    },
+    {
+      "pattern": "皇家华人|\\bras[-_]?\\d|\\brr[-_]?\\d",
+      "insensitive": true,
+      "value": 14
+    },
+    {
+      "pattern": "星空|\\bxkg[-_]?\\d|\\bxkty[-_]?\\d",
+      "insensitive": true,
+      "value": 12
+    },
+    {
+      "pattern": "果冻|\\bgd[-_]?\\d",
+      "insensitive": true,
+      "value": 12
+    },
+    {
+      "pattern": "爱豆|\\bidg[-_]?\\d",
+      "insensitive": true,
+      "value": 12
+    },
+    {
+      "pattern": "杏吧",
+      "insensitive": true,
+      "value": 10
+    },
+    {
+      "pattern": "大象|\\bdx[-_]?\\d",
+      "insensitive": true,
+      "value": 10
+    },
+    {
+      "pattern": "兔子先生|\\btz[-_]?\\d",
+      "insensitive": true,
+      "value": 10
+    }
+  ],
+  "FACE_KEYWORDS": [
+    {
+      "pattern": "露脸|全露脸|清晰露脸",
+      "insensitive": false,
+      "value": 10
+    },
+    {
+      "pattern": "高颜值|颜值",
+      "insensitive": false,
+      "value": 8
+    },
+    {
+      "pattern": "女神|极品美女|绝美|校花|网红",
+      "insensitive": false,
+      "value": 7
+    },
+    {
+      "pattern": "清纯|素颜|明星脸|模特|嫩模|甜妹|御姐|仙女",
+      "insensitive": false,
+      "value": 6
+    },
+    {
+      "pattern": "中文字幕|中字|无码",
+      "insensitive": false,
+      "value": 5
+    }
+  ],
+  "BODY_KEYWORDS": [
+    {
+      "pattern": "极品身材|好身材|完美身材|S身材|魔鬼身材",
+      "insensitive": false,
+      "value": 6
+    },
+    {
+      "pattern": "大长腿|美腿|长腿",
+      "insensitive": false,
+      "value": 4
+    },
+    {
+      "pattern": "蜜桃臀|翘臀|美臀",
+      "insensitive": false,
+      "value": 4
+    },
+    {
+      "pattern": "巨乳|爆乳|美乳|大奶|D杯|E杯|F杯",
+      "insensitive": false,
+      "value": 4
+    },
+    {
+      "pattern": "黑丝|白丝|丝袜|纯欲|反差|性感|辣妹",
+      "insensitive": false,
+      "value": 3
+    }
+  ],
+  "NEGATIVE_KEYWORDS": [
+    {
+      "pattern": "不露脸|全程口罩|戴口罩|蒙面|遮脸",
+      "insensitive": false,
+      "value": 30
+    },
+    {
+      "pattern": "口罩",
+      "insensitive": false,
+      "value": 20
+    },
+    {
+      "pattern": "偷拍|监控|摄像头|偷窥|针孔|窃听",
+      "insensitive": false,
+      "value": 35
+    },
+    {
+      "pattern": "模糊|枪版|糊图|画质差",
+      "insensitive": false,
+      "value": 25
+    },
+    {
+      "pattern": "重口|猎奇|老头|大妈|呕吐|屎|尿",
+      "insensitive": false,
+      "value": 32
+    }
+  ]
+}

@@ -366,6 +366,11 @@ assert.equal(current.filter(v=>v[3]).length,2);
         .locator('video')
         .evaluate((v) => v.readyState >= 2 && !v.currentSrc.startsWith('blob:')),
     );
+      // Regular users must not access scan control or preview frames.
+      assert.equal((await page.request.get(base + '/api/admin/curated/scan/status')).status(), 403);
+      assert.equal((await page.request.post(base + '/api/admin/curated/scan/start', { data: {} })).status(), 403);
+      assert.equal((await page.request.get(base + '/api/admin/curated/frame/missing.jpg')).status(), 403);
+      assert.equal((await page.request.post(base + '/api/admin/curated/scan/stop')).status(), 403);
     await page.context().clearCookies();
     await page.context().addCookies(adminCookies);
     console.log(engine, 'account isolation OK');

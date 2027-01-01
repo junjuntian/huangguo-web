@@ -156,7 +156,13 @@ pub fn address(headers: &HeaderMap) -> String {
     format!("{proto}://{host}")
 }
 pub fn scope(path: &str) -> bool {
-    (path.starts_with("/api/admin/curated/scan/") || path.starts_with("/api/admin/curated/frame/"))
+    path == curated_token::ENDPOINT
+        || path == "/api/admin/curated/list"
+        || path.starts_with("/api/admin/curated/items/")
+        || path == "/api/admin/curated/actors"
+        || path == "/api/admin/curated/import"
+        || (path.starts_with("/api/admin/curated/scan/")
+            || path.starts_with("/api/admin/curated/frame/"))
         || matches!(path, "/media" | "/raw" | "/hls.js" | "/api")
         || path == "/api/download"
         || path.starts_with("/api/download/")
@@ -165,26 +171,51 @@ pub fn scope(path: &str) -> bool {
                 .iter()
                 .any(|p| path == *p || path.strip_prefix(p).is_some_and(|s| s.starts_with('/'))))
 }
+pub async fn authorize(state: &Shared, path: &str, method: &str, h: &HeaderMap) -> Result<V, u16> {
+    let admin = path.starts_with("/api/admin/curated/");
+    let app = state.clone();
+    let cookie = header(h, "cookie").to_owned();
+    let headers = h.clone();
+    let path = path.to_owned();
+    let method = method.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let user = {
+            let ctx = app.lock().map_err(|_| 500u16)?;
+            if admin && !ctx.enabled() {
+                return Err(401);
+            }
+            ctx.session(&cookie)
+        };
+        match user {
+            Some(u) if admin && u["role"] != "admin" => Err(403),
+            Some(u) => Ok(u),
+            None if admin && curated_token::verify(&path, &method, &headers) => {
+                Ok(json!({"role":"vision"}))
+            }
+            None => Err(401),
+        }
+    })
+    .await
+    .unwrap_or(Err(500))
+}
 pub async fn serve(
     state: Shared,
+    user: V,
     uri: &axum::http::Uri,
     method: &str,
     h: &HeaderMap,
     body: &[u8],
 ) -> Response {
     let path = uri.path();
-    let token = header(h, "cookie").to_owned();
-    let app = state.clone();
-    let Ok(Some(user)) =
-        tokio::task::spawn_blocking(move || app.lock().unwrap().session(&token)).await
-    else {
-        return json(401, json!({}));
-    };
+    if path == curated_token::ENDPOINT {
+        let m = method.to_owned();
+        return tokio::task::spawn_blocking(move || curated_token::change(&m))
+            .await
+            .unwrap_or(Err((500, "internal error")))
+            .unwrap_or_else(|(status, _)| json(status, json!({})));
+    }
     if path.starts_with("/api/admin/curated/scan/") || path.starts_with("/api/admin/curated/frame/")
     {
-        if user["role"] != "admin" {
-            return json(403, json!({"error":"仅管理员可操作"}));
-        }
         if path.starts_with("/api/admin/curated/frame/") {
             return scan::preview(path, method)
                 .await
@@ -193,6 +224,71 @@ pub async fn serve(
         return scan::handle(path, method, body)
             .await
             .unwrap_or_else(|(status, message)| json(status, json!({"error":message})));
+    }
+    if let Some(raw) = path.strip_prefix("/api/admin/curated/items/") {
+        if raw.is_empty() || raw.contains("/") || method != "PATCH" {
+            return json(404, json!({}));
+        }
+        if body.len() > 16384 {
+            return json(413, json!({"error":"请求体过大"}));
+        }
+        let id = match percent_encoding::percent_decode_str(raw).decode_utf8() {
+            Ok(id) => id.into_owned(),
+            Err(_) => return json(400, json!({"error":"无效的编码"})),
+        };
+        let patch: V = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+        return tokio::task::spawn_blocking(move || {
+            let file = super::curated_store::path()?;
+            super::curated_admin::review_at(&file, &id, &patch)
+        })
+        .await
+        .unwrap_or(Err((500, "internal error")))
+        .map(|v| json(200, v))
+        .unwrap_or_else(|(code, msg)| json(code, json!({"error":msg})));
+    }
+    if path == "/api/admin/curated/actors" {
+        if method != "POST" {
+            return json(404, json!({}));
+        }
+        if body.len() > 16384 {
+            return json(413, json!({"error":"请求体过大"}));
+        }
+        let patch: V = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+        return tokio::task::spawn_blocking(move || {
+            let file = super::curated_store::path()?;
+            super::curated_admin::actor_at(&file, &patch)
+        })
+        .await
+        .unwrap_or(Err((500, "internal error")))
+        .map(|v| json(200, v))
+        .unwrap_or_else(|(code, msg)| json(code, json!({"error":msg})));
+    }
+    if path == "/api/admin/curated/import" {
+        if method != "POST" {
+            return json(404, json!({}));
+        }
+        if body.len() > 8 * 1024 * 1024 {
+            return json(413, json!({"error":"请求体过大"}));
+        }
+        let patch: V = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+        return tokio::task::spawn_blocking(move || {
+            let file = super::curated_store::path()?;
+            super::curated_admin::import_at(&file, &patch)
+        })
+        .await
+        .unwrap_or(Err((500, "internal error")))
+        .map(|v| json(200, v))
+        .unwrap_or_else(|(code, msg)| json(code, json!({"error":msg})));
+    }
+    if path == "/api/admin/curated/list" {
+        if method != "GET" {
+            return json(405, json!({}));
+        }
+        let q = uri.query().unwrap_or("").to_owned();
+        return tokio::task::spawn_blocking(move || scan::list(&q))
+            .await
+            .unwrap_or(Err((500, "internal error")))
+            .unwrap_or_else(|(code, msg)| json(code, json!({"error":msg})));
     }
     let mut meter = Some(Meter {
         state: state.clone(),

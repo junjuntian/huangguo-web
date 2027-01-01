@@ -220,7 +220,7 @@ fn number(v: &V) -> f64 {
         .filter(|x| x.is_finite())
         .unwrap_or(0.)
 }
-fn score(v: &V, rules: &V) -> f64 {
+pub(super) fn score(v: &V, rules: &V) -> f64 {
     let pinned = if v["pinned"] == true { 100000. } else { 0. };
     let tier = match string(&v["tier"]) {
         "S" => 30000.,
@@ -235,14 +235,22 @@ fn score(v: &V, rules: &V) -> f64 {
             + number(&s["sharpnessScore"]) * 30.
             + if s["faceVisible"] == true { 150. } else { 0. }
     } else {
-        number(&v["ruleScore"]) * 10.
+        (if v["ruleScore"].is_null() {
+            super::rule_score::score(v, rules) as f64
+        } else {
+            number(&v["ruleScore"])
+        }) * 10.
     };
     let pixels = match num(&v["pixels"], 0) {
         1080.. => 200.,
         720.. => 100.,
         _ => 0.,
     };
-    let actor = norm(string(&v["actor"]));
+    let actor = norm(if string(&v["actor"]).is_empty() {
+        string(&v["author"])
+    } else {
+        string(&v["actor"])
+    });
     let title = norm(string(&v["title"]));
     let boost = rules["boosted"]
         .as_array()
@@ -258,10 +266,14 @@ fn score(v: &V, rules: &V) -> f64 {
         + number(&v["manualOrder"])
         + if boost { 250. } else { 0. }
 }
-pub(super) fn pool(doc: &V, all: &[V], c: &V, origin: &str) -> Net<Vec<V>> {
+pub(super) fn non_real_text(s: &str) -> bool {
     static NON_REAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:^|[^a-z0-9])(?:ai|aigc|deepfake|sora)(?:$|[^a-z0-9])|AI\s*(?:创意|短剧|漫剧|换脸|魔改|生成|原创|动画|视频|合成|去衣|写真|制作|绘图)|糖心短剧|漫剧|动漫|里番|3D动画|H漫|黄漫|漫画|CG动画|二次元|韩漫|日漫|换脸|数字人"#).unwrap()
     });
+    NON_REAL.is_match(s)
+}
+
+pub(super) fn pool(doc: &V, all: &[V], c: &V, origin: &str) -> Net<Vec<V>> {
     let rules = &doc["actorRules"];
     let mut entries = vec![];
     for row in doc["items"].as_array().ok_or(BAD)? {
@@ -280,7 +292,7 @@ pub(super) fn pool(doc: &V, all: &[V], c: &V, origin: &str) -> Net<Vec<V>> {
         }
         let labels =
             norm(&json!([row["title"], row["tags"], row["actor"], row["studio"]]).to_string());
-        if NON_REAL.is_match(&labels) {
+        if non_real_text(&labels) {
             continue;
         }
         let mut lines = valid_lines(all, row);
@@ -359,19 +371,10 @@ pub(super) fn pool(doc: &V, all: &[V], c: &V, origin: &str) -> Net<Vec<V>> {
     Ok(entries.into_iter().map(|(_, row)| row).collect())
 }
 pub async fn curated(net: &Transport, all: &[V], cfg: &V, a: &Action<'_>, origin: &str) -> Net<V> {
-    let mut file = PathBuf::from(config("HG_CURATED_FILE", ""));
-    if file.as_os_str().is_empty()
-        && let Some(users) = env::var_os("AUTH_USERS_FILE")
-    {
-        file = PathBuf::from(users).with_file_name("curated.json");
-    }
-    if file.as_os_str().is_empty() {
-        return Err(UNCONFIGURED);
-    }
-    let doc = tokio::task::spawn_blocking(move || load(&file, json!({"items":[]})))
+    let file = super::curated_store::path()?;
+    let doc = tokio::task::spawn_blocking(move || super::curated_store::read(&file))
         .await
-        .map_err(|_| BAD)?
-        .map_err(|_| BAD)?;
+        .map_err(|_| BAD)??;
     let children = sources(all, cfg);
     let active = children.iter().copied().cloned().collect::<Vec<_>>();
     let data = pool(&doc, &active, cfg, origin)?;
@@ -430,5 +433,17 @@ fn curated_category(v: &V, category: &str) -> bool {
         _ => category
             .strip_prefix("studio:")
             .is_none_or(|s| v["studio"] == s),
+    }
+}
+#[cfg(test)]
+mod score_tests {
+    use super::*;
+    #[test]
+    fn score_uses_author_and_fallback_rule_score() {
+        let rules = json!({"boosted":["Alice"],"blocked":[]});
+        let item = json!({"title":"Sample recording","author":"Alice","pixels":1080,"lines":[{"alive":true}]});
+        assert_eq!(score(&item, &rules), 1400.0);
+        let explicit = json!({"author":"Alice","ruleScore":0});
+        assert_eq!(score(&explicit, &rules), 250.0);
     }
 }

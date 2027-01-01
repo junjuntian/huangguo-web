@@ -2,6 +2,9 @@ mod accounts;
 mod channels;
 mod chengguo;
 mod composite;
+mod curated_admin;
+mod curated_store;
+mod curated_token;
 mod downloads;
 mod feeds;
 mod fruit;
@@ -13,6 +16,7 @@ mod phase3_tests;
 mod playback;
 mod primary;
 mod quality;
+mod rule_score;
 mod scan;
 mod traffic;
 mod upstream;
@@ -331,11 +335,28 @@ async fn handle(
 ) -> Response {
     let (parts, body) = req.into_parts();
     if media::scope(parts.uri.path()) {
-        let Ok(data) = to_bytes(body, 512 * 1024).await else {
+        let user = match media::authorize(
+            &state,
+            parts.uri.path(),
+            parts.method.as_str(),
+            &parts.headers,
+        )
+        .await
+        {
+            Ok(user) => user,
+            Err(status) => return json(status, json!({})),
+        };
+        let limit = if parts.uri.path() == "/api/admin/curated/import" {
+            8 * 1024 * 1024
+        } else {
+            512 * 1024
+        };
+        let Ok(data) = to_bytes(body, limit).await else {
             return json(413, json!({}));
         };
         return media::serve(
             state,
+            user,
             &parts.uri,
             parts.method.as_str(),
             &parts.headers,

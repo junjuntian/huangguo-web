@@ -26,13 +26,7 @@ fn snapshot(v: &V) {
     *REPORT.lock().unwrap() = v.clone()
 }
 fn paths() -> Net<(PathBuf, PathBuf, PathBuf)> {
-    let mut file = PathBuf::from(config("HG_CURATED_FILE", ""));
-    if file.as_os_str().is_empty() {
-        file = env::var_os("AUTH_USERS_FILE")
-            .map(PathBuf::from)
-            .ok_or(UNCONFIGURED)?
-            .with_file_name("curated.json");
-    }
+    let file = super::curated_store::path()?;
     let base = file.parent().ok_or(BAD)?;
     let mut images = PathBuf::from(config("HG_CURATED_FRAMES_DIR", ""));
     if images.as_os_str().is_empty() {
@@ -74,7 +68,7 @@ fn stable(key: &str, row: &V) -> String {
     );
     format!("cur_{}", &hex::encode(Sha1::digest(pre))[..12])
 }
-fn merge(rows: &mut Vec<V>, mut candidate: V) -> Net<bool> {
+fn merge(rows: &mut Vec<V>, mut candidate: V, actor_rules: &V) -> Net<bool> {
     let title = composite::key(string(&candidate["title"]));
     let id = stable(&title, &candidate);
     let pixels = num(&candidate["pixels"], 0);
@@ -114,7 +108,30 @@ fn merge(rows: &mut Vec<V>, mut candidate: V) -> Net<bool> {
         });
         row["pixels"] = json!(num(&row["pixels"], 0).max(pixels));
         row["speed"] = json!(num(&row["speed"], 0).max(speed));
-        row["updatedAt"] = json!(now());
+        if let Some(tags) = candidate["tags"].as_array() {
+            let mut merged = Vec::new();
+            for tag in row["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(tags.iter())
+            {
+                if !merged.contains(tag) {
+                    merged.push(tag.clone());
+                }
+            }
+            merged.truncate(20);
+            row["tags"] = json!(merged);
+        }
+        if row.get("actor").is_none() && !string(&candidate["actor"]).is_empty() {
+            row["actor"] = candidate["actor"].clone();
+        }
+        if string(&row["cover"]).is_empty() && !string(&candidate["cover"]).is_empty() {
+            row["cover"] = candidate["cover"].clone();
+            row["coverChannelId"] = candidate["channelId"].clone();
+        }
+        row["ruleScore"] = json!(super::rule_score::score(row, actor_rules));
+        // Preserve the existing review timestamp when merging scan results.
         return Ok(true);
     }
     if rows.iter().any(|r| r["id"] == id) {
@@ -127,7 +144,7 @@ fn merge(rows: &mut Vec<V>, mut candidate: V) -> Net<bool> {
     candidate["pinned"] = json!(false);
     candidate["manualOrder"] = json!(0);
     candidate["visionScore"] = V::Null;
-    candidate["ruleScore"] = json!(0);
+    candidate["ruleScore"] = json!(super::rule_score::score(&candidate, actor_rules));
     candidate["createdAt"] = json!(now());
     candidate["updatedAt"] = candidate["createdAt"].clone();
     rows.push(candidate);
@@ -187,8 +204,9 @@ fn append_sample(state: &mut V, mut item: V, sample: Sample, folder: &Path) -> N
     }
     let filenames = [format!("{id}_1.jpg"), format!("{id}_2.jpg")];
     item["frames"] = json!(filenames);
+    let actor_rules = state["actorRules"].clone();
     let items = state["items"].as_array_mut().ok_or(BAD)?;
-    if merge(items, item)? {
+    if merge(items, item, &actor_rules)? {
         return Ok("mergedDup");
     }
     for (name, data) in filenames.iter().zip(&sample.frames) {
@@ -235,6 +253,22 @@ async fn analyze(net: Transport, c: V, v: V) -> Net<Sample> {
 fn count(status: &mut V, field: &str) {
     status[field] = json!(num(&status[field], 0) + 1);
 }
+fn finish_scan(db: &Path, checkpoint: &V) -> Net<V> {
+    super::curated_store::update(db, |doc| {
+        let scanned = num(&checkpoint["status"]["processed"], 0);
+        let bad = num(&checkpoint["status"]["droppedLowRes"], 0)
+            + num(&checkpoint["status"]["droppedDead"], 0);
+        let n = doc["items"]
+            .as_array()
+            .ok_or(BAD)?
+            .iter()
+            .filter(|r| r["tier"] != "rejected")
+            .count();
+        doc["scanMeta"] = json!({"lastScanAt":now(),"scannedCount":num(&doc["scanMeta"]["scannedCount"],0)+scanned,"keptCount":n,"droppedCount":num(&doc["scanMeta"]["droppedCount"],0)+bad});
+        Ok(doc.clone())
+    })
+}
+
 struct Job {
     sources: Vec<V>,
     doc: V,
@@ -249,7 +283,7 @@ impl Job {
     }
     fn restore_local(opts: &V, all: &[V], paths: (PathBuf, PathBuf, PathBuf)) -> Net<Self> {
         let (db, frames, marker) = paths;
-        let mut doc = load(&db, json!({"items":[],"actorRules":{}})).map_err(|_| BAD)?;
+        let mut doc = super::curated_store::read(&db)?;
         if !doc["items"].is_array() {
             return Err(BAD);
         }
@@ -297,6 +331,9 @@ impl Job {
             || checkpoint["queue"].as_array().map_or(0, Vec::len) >= max as usize;
         checkpoint["status"]["phase"] = json!(if collected { "probing" } else { "collecting" });
         if !doc["actorRules"].is_object() {
+            if !doc["actorRules"].is_null() {
+                return Err(BAD);
+            }
             doc["actorRules"] = json!({})
         }
         Ok(Self {
@@ -403,32 +440,26 @@ impl Job {
                     outcomes[i] = r
                 }
             }
-            for (r, res) in batch.into_iter().zip(outcomes) {
-                let field = match res {
-                    Ok(sample) => append_sample(&mut self.doc, r, sample, &self.frames)?,
-                    Err(_) => "droppedDead",
-                };
-                count(&mut self.checkpoint["status"], field);
-                count(&mut self.checkpoint["status"], "processed");
-                count(&mut self.checkpoint, "cursor");
-            }
-            persist(&self.db, &self.doc)?;
+            let db = self.db.clone();
+            self.doc = super::curated_store::update(&db, |doc| {
+                for (r, res) in batch.into_iter().zip(outcomes) {
+                    let field = match res {
+                        Ok(sample) => append_sample(doc, r, sample, &self.frames)?,
+                        Err(_) => "droppedDead",
+                    };
+                    count(&mut self.checkpoint["status"], field);
+                    count(&mut self.checkpoint["status"], "processed");
+                    count(&mut self.checkpoint, "cursor");
+                }
+                Ok(doc.clone())
+            })?;
             self.checkpoint()?;
         }
         if STOP.load(Ordering::Acquire) {
             return Ok(());
         }
-        let scanned = num(&self.checkpoint["status"]["processed"], 0);
-        let bad = num(&self.checkpoint["status"]["droppedLowRes"], 0)
-            + num(&self.checkpoint["status"]["droppedDead"], 0);
-        let n = self.doc["items"]
-            .as_array()
-            .ok_or(BAD)?
-            .iter()
-            .filter(|r| r["tier"] != "rejected")
-            .count();
-        self.doc["scanMeta"] = json!({"lastScanAt":now(),"scannedCount":num(&self.doc["scanMeta"]["scannedCount"],0)+scanned,"keptCount":n,"droppedCount":num(&self.doc["scanMeta"]["droppedCount"],0)+bad});
-        persist(&self.db, &self.doc)
+        self.doc = finish_scan(&self.db, &self.checkpoint)?;
+        Ok(())
     }
 }
 static RUN: AtomicBool = AtomicBool::new(false);
@@ -485,6 +516,12 @@ pub async fn preview(path: &str, method: &str) -> ResultHttp {
         "private, no-store",
         if method == "HEAD" { Vec::new() } else { image },
     ))
+}
+pub fn list(raw: &str) -> ResultHttp {
+    let (db, _, _) = paths()?;
+    let doc = super::curated_store::read(&db)?;
+    let result = super::curated_admin::list(&doc, raw, report()).ok_or(BAD)?;
+    Ok(json(200, result))
 }
 pub async fn handle(path: &str, method: &str, body: &[u8]) -> ResultHttp {
     match (path, method) {
@@ -546,6 +583,40 @@ pub async fn handle(path: &str, method: &str, body: &[u8]) -> ResultHttp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_candidate_rule_score_matches_node() {
+        let mut rows = Vec::new();
+        let mut candidate = line("1");
+        candidate["pixels"] = json!(1080);
+        merge(&mut rows, candidate, &json!({})).unwrap();
+        assert_eq!(rows[0]["ruleScore"], json!(70));
+    }
+
+    #[test]
+    fn merge_fills_missing_metadata_and_unions_tags() {
+        let mut rows = Vec::new();
+        let mut first = line("1");
+        first["hashes"] = sample(1080, 120.0, 0).meta["hashes"].clone();
+        first["duration"] = json!(120.0);
+        first["tags"] = json!(["a", "b"]);
+        first.as_object_mut().unwrap().remove("actor");
+        first["cover"] = json!("");
+        merge(&mut rows, first, &json!({})).unwrap();
+        let mut second = line("2");
+        second["hashes"] = sample(1080, 120.0, 0).meta["hashes"].clone();
+        second["duration"] = json!(120.0);
+        second["channelId"] = json!("fixture2");
+        second["tags"] = json!(["b", "c"]);
+        second["actor"] = json!("performer");
+        second["cover"] = json!("https://example.invalid/cover.jpg");
+        assert!(merge(&mut rows, second, &json!({"boosted":["performer"]})).unwrap());
+        assert_eq!(rows[0]["ruleScore"], json!(81));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["tags"], json!(["a", "b", "c"]));
+        assert_eq!(rows[0]["actor"], json!("performer"));
+        assert_eq!(rows[0]["cover"], json!("https://example.invalid/cover.jpg"));
+        assert_eq!(rows[0]["coverChannelId"], json!("fixture2"));
+    }
     fn sample(pixels: u64, seconds: f64, flips: usize) -> Sample {
         let mut hash = [255u8; 32];
         for i in 0..flips {
@@ -676,17 +747,95 @@ mod tests {
         c["playTemplate"] = json!("http://mock.invalid/fail");
         let mut job =
             Job::restore_local(&opts(), std::slice::from_ref(&c), paths_at(root.path())).unwrap();
+        let edited = json!({"items":[{"id":"manual","tier":"rejected","ruleScore":42}],"actorRules":{"boosted":["x"]}});
+        persist(&job.db, &edited).unwrap();
         let net = network_tests::fixture(&c, Arc::default()).await;
         job.execute(net).await.unwrap();
         assert_eq!(job.checkpoint["status"]["processed"], 1);
         assert_eq!(job.checkpoint["status"]["droppedDead"], 1);
         assert_eq!(job.checkpoint["cursor"], 1);
-        assert_eq!(
-            load(&job.db, V::Null).unwrap()["items"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
-        );
+        let saved = load(&job.db, V::Null).unwrap();
+        assert_eq!(saved["items"], edited["items"]);
+        assert_eq!(saved["actorRules"], edited["actorRules"]);
+    }
+    #[tokio::test]
+    async fn corrupt_curated_file_is_not_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        let mut c = source_cfg();
+        c["playTemplate"] = json!("http://mock.invalid/fail");
+        let paths = paths_at(root.path());
+        let mut job = Job::restore_local(&opts(), std::slice::from_ref(&c), paths.clone()).unwrap();
+        let bytes = b"{broken";
+        fs::write(&job.db, bytes).unwrap();
+        let net = network_tests::fixture(&c, Arc::default()).await;
+        assert!(job.execute(net).await.is_err());
+        assert_eq!(fs::read(&job.db).unwrap().as_slice(), bytes);
+        assert!(Job::restore_local(&opts(), &[c], paths).is_err());
+        assert_eq!(fs::read(&job.db).unwrap().as_slice(), bytes);
+    }
+    #[tokio::test]
+    async fn malformed_actor_rules_are_not_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        let mut c = source_cfg();
+        c["playTemplate"] = json!("http://mock.invalid/fail");
+        let paths = paths_at(root.path());
+        let mut job = Job::restore_local(&opts(), std::slice::from_ref(&c), paths.clone()).unwrap();
+        let bytes = br#"{"items":[],"actorRules":["bad"]}"#;
+        fs::write(&job.db, bytes).unwrap();
+        assert!(Job::restore_local(&opts(), std::slice::from_ref(&c), paths).is_err());
+        let net = network_tests::fixture(&c, Arc::default()).await;
+        assert!(job.execute(net).await.is_err());
+        assert_eq!(fs::read(&job.db).unwrap().as_slice(), bytes);
+    }
+
+    #[test]
+    fn final_write_races_review() {
+        for i in 0..12 {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("curated.json");
+            super::super::curated_store::update(&path, |doc| {
+                doc["items"] = json!([{"id":"x","tier":"pending","actor":"before","studio":"before","pinned":false,"manualOrder":0,"pixels":1080}]);
+                doc["actorRules"] = json!({"boosted":["keep"],"blocked":[]});
+                Ok(())
+            }).unwrap();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(3));
+            let p1 = path.clone();
+            let g1 = gate.clone();
+            let scan = std::thread::spawn(move || {
+                g1.wait();
+                if i % 2 == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                finish_scan(
+                    &p1,
+                    &json!({"status":{"processed":1,"droppedLowRes":0,"droppedDead":0}}),
+                )
+                .unwrap();
+            });
+            let p2 = path.clone();
+            let g2 = gate.clone();
+            let review = std::thread::spawn(move || {
+                g2.wait();
+                if i % 2 == 1 {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                super::super::curated_admin::review_at(&p2, "x", &json!({"tier":"rejected","actor":"","studio":"","pinned":true,"manualOrder":8})).unwrap();
+            });
+            gate.wait();
+            scan.join().unwrap();
+            review.join().unwrap();
+            let saved = super::super::curated_store::read(&path).unwrap();
+            assert_eq!(saved["items"][0]["tier"], "rejected");
+            assert_eq!(saved["items"][0]["manualReviewed"], true);
+            assert_eq!(saved["items"][0]["actor"], "");
+            assert_eq!(saved["items"][0]["studio"], "");
+            assert_eq!(saved["items"][0]["pinned"], true);
+            assert_eq!(saved["items"][0]["manualOrder"], json!(8.0));
+            assert_eq!(
+                saved["actorRules"],
+                json!({"boosted":["keep"],"blocked":[]})
+            );
+            assert_eq!(saved["scanMeta"]["scannedCount"], 1);
+        }
     }
 }
